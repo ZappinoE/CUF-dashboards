@@ -4041,14 +4041,22 @@ window.SC = window.SC || { sections: [] };
 'use strict';
 
 (function (SC) {
-  const h = SC.h, EXP = SC.EXP;
+  const h = SC.h, EXP = SC.EXP, FN = SC.FN, BEAM = SC.BEAM;
+  const COMP = ['x', 'y', 'z'];
+  const VO = ['xx', 'yy', 'zz', 'yz', 'xz', 'xy'];
+  const Fd = ['', ',x', ',z'], Nd = ['', ',y'];
+  // orthotropic material: C_pq exists for p, q normal components or p = q
+  const cName = (p, q) => (p < 3 && q < 3 ? 'C' + SC.sub(String(Math.min(p, q) + 1) + String(Math.max(p, q) + 1)) : p === q ? 'C' + SC.sub(String(p + 1) + String(p + 1)) : null);
+  /** derivative of the monomial x^a z^b: d = 0 (none), 1 (x), 2 (z) -> {c, a, b} or null */
+  const dmono = ([a, b], d) => (d === 0 ? { c: 1, a, b } : d === 1 ? (a ? { c: a, a: a - 1, b } : null) : (b ? { c: b, a, b: b - 1 } : null));
+  const monoTxt = (m) => { if (!m) return '0'; const t = SC.mono(m.a, m.b); return m.c === 1 ? t : (t === '1' ? String(m.c) : m.c + t); };
 
   SC.sections.push({
     id: 'assemblaggio', title: 'Assemblaggio a quattro cicli', sub: 'Dal nucleo 3×3 alla matrice globale',
     kicker: 'Carrera Unified Formulation · assembly',
     lead: 'La matrice di rigidezza si costruisce con quattro cicli annidati: sui nodi i, j dell’elemento e sulle funzioni τ, s dell’espansione. Ogni passo calcola un nucleo 3×3 e lo mette al suo posto; gli elementi si sovrappongono nei nodi in comune.',
     mount(body) {
-      const st = { nn: 2, ne: 2, N: 1, k: 0, play: false, speed: 6 };
+      const st = { nn: 2, ne: 2, N: 1, k: 0, play: false, speed: 6, pick: null, comp: [0, 0] };
       let seq = [], timer = null, acc = 0, last = 0;
       const M = () => (st.N + 1) * (st.N + 2) / 2;
       const build = () => {
@@ -4057,6 +4065,7 @@ window.SC = window.SC || { sections: [] };
           for (let i = 0; i < st.nn; i++) for (let j = 0; j < st.nn; j++)
             for (let t = 0; t < M(); t++) for (let s = 0; s < M(); s++) seq.push({ e, i, j, t, s });
         st.k = 0;
+        st.pick = null;
       };
       const nodes = () => st.ne * (st.nn - 1) + 1;
       const ndof = () => nodes() * M() * 3;
@@ -4066,6 +4075,7 @@ window.SC = window.SC || { sections: [] };
         const n = ndof(), m = M();
         const size = Math.min(W - 70, H - 50);
         const c = size / n, ox = 56, oy = 34;
+        mat._geo = { c, ox, oy, n };
         ctx.fillStyle = 'rgba(8,14,28,0.9)'; ctx.fillRect(ox, oy, c * n, c * n);
         // filled blocks
         const cnt = new Map();
@@ -4111,13 +4121,20 @@ window.SC = window.SC || { sections: [] };
           ctx.strokeStyle = '#a78bfa'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5;
           ctx.strokeRect(ox + e0, oy + e0, e1 - e0, e1 - e0); ctx.setLineDash([]);
         }
+        // block picked by the user
+        if (st.pick) {
+          const { r, col } = st.pick;
+          ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 3;
+          ctx.strokeRect(ox + col * 3 * c - 2, oy + r * 3 * c - 2, 3 * c + 4, 3 * c + 4);
+          ctx.fillStyle = 'rgba(34,211,238,0.35)'; ctx.fillRect(ox + col * 3 * c, oy + r * 3 * c, 3 * c, 3 * c);
+        }
         ctx.textAlign = 'left'; ctx.fillStyle = '#8b9cc0';
-        ctx.fillText(`K globale: ${n} × ${n}`, ox, oy + n * c + 16);
+        ctx.fillText(`K globale: ${n} × ${n} · clicca su un blocco 3×3 per vedere il suo nucleo`, ox, oy + n * c + 16);
       });
 
       /* ---------------- element and section */
       const elem = SC.canvas2d('h200', (ctx, W, H) => {
-        const q = seq[Math.min(st.k, seq.length - 1)] || { e: 0, i: 0, j: 0, t: 0, s: 0 };
+        const q = (st.pick && pickInfo().contrib[0]) || seq[Math.min(st.k, seq.length - 1)] || { e: 0, i: 0, j: 0, t: 0, s: 0 };
         const nN = nodes(), x0 = 30, x1 = W - 30, y = 52;
         ctx.strokeStyle = '#8b9cc0'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
@@ -4155,6 +4172,84 @@ window.SC = window.SC || { sections: [] };
         ctx.fillStyle = '#34d399'; ctx.fillText('■ s', W - 60, H - 12);
       });
 
+      /* ---------------- the nucleus of a picked block */
+      const pickInfo = () => {
+        const { r, col } = st.pick, m = M();
+        const gj = Math.floor(r / m), s = r % m, gi = Math.floor(col / m), t = col % m;
+        const contrib = [];
+        for (let e = 0; e < st.ne; e++) {
+          const i = gi - e * (st.nn - 1), j = gj - e * (st.nn - 1);
+          if (i >= 0 && i < st.nn && j >= 0 && j < st.nn) contrib.push({ e, i, j, t, s });
+        }
+        return { gi, gj, s, t, contrib };
+      };
+      mat.canvas.style.cursor = 'pointer';
+      mat.canvas.addEventListener('click', (ev) => {
+        const g = mat._geo; if (!g) return;
+        const R = mat.canvas.getBoundingClientRect(), x = ev.clientX - R.left, y = ev.clientY - R.top;
+        const col = Math.floor((x - g.ox) / (3 * g.c)), r = Math.floor((y - g.oy) / (3 * g.c)), nb = g.n / 3;
+        if (col < 0 || r < 0 || col >= nb || r >= nb || (st.pick && st.pick.r === r && st.pick.col === col)) st.pick = null;
+        else st.pick = { r, col };
+        if (st.play) { st.play = false; playBtn.textContent = '▶ Avvia'; }
+        redraw();
+      });
+      const pickBox = h('div');
+      const pickUI = () => {
+        pickBox.innerHTML = '';
+        if (!st.pick) {
+          pickBox.appendChild(h('p.small.muted', 'Clicca su un blocco della matrice globale (o su un blocco vuoto) per vedere quale combinazione di indici lo genera e come si scrive il suo nucleo.'));
+          return;
+        }
+        const P = pickInfo(), terms = EXP.taylor2(st.N), Ft = terms[P.t], Fs = terms[P.s];
+        const m = M(), row0 = 3 * (P.gj * m + P.s) + 1, col0 = 3 * (P.gi * m + P.t) + 1;
+        pickBox.appendChild(h('div.mtitle', { html: `Blocco righe ${row0}–${row0 + 2} · colonne ${col0}–${col0 + 2}` }));
+        pickBox.appendChild(h('table.t',
+          h('tr', h('th', ''), h('th', 'nodo globale'), h('th', 'funzione della sezione'), h('th', 'ruolo')),
+          h('tr', h('td', h('b', 'righe')), h('td.mono', String(P.gj + 1)), h('td', { html: `s = ${P.s + 1}: F<sub>s</sub> = ${SC.mono(...Fs)}` }), h('td', 'spostamento virtuale δu')),
+          h('tr', h('td', h('b', 'colonne')), h('td.mono', String(P.gi + 1)), h('td', { html: `τ = ${P.t + 1}: F<sub>τ</sub> = ${SC.mono(...Ft)}` }), h('td', 'spostamento reale u'))));
+        if (!P.contrib.length) {
+          pickBox.appendChild(h('div.note', { html: `<b>Blocco nullo</b>: i nodi ${P.gi + 1} e ${P.gj + 1} non appartengono allo stesso elemento, quindi nessun ciclo (i, j) li accoppia. È questo che rende la matrice a banda.` }));
+          return;
+        }
+        // which loops produce it
+        const lines = P.contrib.map((q) => `elemento ${q.e + 1}: &nbsp; i = ${q.i + 1}, j = ${q.j + 1}, τ = ${q.t + 1}, s = ${q.s + 1} &nbsp; → &nbsp; K<sup>(${q.e + 1})</sup><sub>τsij</sub>`);
+        pickBox.appendChild(h('div.formula', { html: lines.join('<br>') + (P.contrib.length > 1
+          ? `<br><b style="color:var(--warm)">Il nodo ${P.gi + 1} è in comune: K<sub>globale</sub> = ${P.contrib.map((q) => `K<sup>(${q.e + 1})</sup>`).join(' + ')}</b>` : '') }));
+        // symbolic expression of the selected component, with the monomials substituted
+        const [b, a] = st.comp;
+        const compBox = h('div.nuc', { style: { margin: '6px 0 8px' } });
+        for (let bb = 0; bb < 3; bb++) for (let aa = 0; aa < 3; aa++) {
+          const btn = h('button' + (b === bb && a === aa ? '.on' : ''), { html: 'k<sub>' + COMP[bb] + COMP[aa] + '</sub>' });
+          btn.addEventListener('click', () => { st.comp = [bb, aa]; pickUI(); });
+          compBox.appendChild(btn);
+        }
+        const q0 = P.contrib[0];
+        const T = [];
+        FN.B1D[b].forEach(([p, gs, hj]) => FN.B1D[a].forEach(([qq, gt, hi]) => {
+          const c = cName(p, qq);
+          if (!c) return;
+          const ds = dmono(Fs, gs), dt = dmono(Ft, gt);
+          const prod = ds && dt ? { c: ds.c * dt.c, a: ds.a + dt.a, b: ds.b + dt.b } : null;
+          T.push({ c, p, qq, gs, gt, hj, hi, prod });
+        }));
+        const expr = T.map((t, k) => {
+          const gen = `<span class="c">${t.c}</span> ∫<sub>Ω</sub> <span class="f">F<sub>s${Fd[t.gs]}</sub> F<sub>τ${Fd[t.gt]}</sub></span> dΩ · ∫<sub>l</sub> <span class="n">N<sub>j${Nd[t.hj]}</sub> N<sub>i${Nd[t.hi]}</sub></span> dy`;
+          const sub = t.prod ? `= <span class="c">${t.c}</span> ∫<sub>Ω</sub> <span class="f">${monoTxt(t.prod)}</span> dΩ · ∫<sub>l</sub> <span class="n">N<sub>${q0.j + 1}${Nd[t.hj]}</sub> N<sub>${q0.i + 1}${Nd[t.hi]}</sub></span> dy` : '= 0 (la derivata di F si annulla)';
+          return `<span class="t" style="${t.prod ? '' : 'opacity:.45'}">${k ? '+ ' : ''}${gen} &nbsp; <span style="font-size:13px">${sub}</span></span>`;
+        }).join('<br>');
+        pickBox.appendChild(h('div.mtitle', { style: { marginTop: '10px' } }, 'Scegli una componente del nucleo 3×3'));
+        pickBox.appendChild(compBox);
+        pickBox.appendChild(h('div.expr', h('div.mtitle', { style: { textTransform: 'none', letterSpacing: '0', fontSize: '13px' }, html: `Componente k<sub>${COMP[b]}${COMP[a]}</sub> (riga δu<sub>${COMP[b]}</sub>, colonna u<sub>${COMP[a]}</sub>) con F<sub>τ</sub> = ${SC.mono(...Ft)}, F<sub>s</sub> = ${SC.mono(...Fs)}, N<sub>i</sub> = N<sub>${q0.i + 1}</sub>, N<sub>j</sub> = N<sub>${q0.j + 1}</sub>:` }), h('div', { html: expr })));
+        // numeric value: unit square section, elements of unit length, E = 1, nu = 0.3
+        const C = SC.MAT.C({ iso: true, E: 1, nu: 0.3 });
+        const SI = BEAM.secInt(st.N, { type: 'rect', b: 1, h: 1 }), A = BEAM.axisInt(st.nn, 1);
+        const K = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+        P.contrib.forEach((q) => { const k = FN.nucleus1D(C, SI.S[q.s][q.t], A[q.j][q.i]); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) K[r][c] += k[r][c]; });
+        pickBox.appendChild(h('div.mtitle', { style: { marginTop: '10px' } }, P.contrib.length > 1 ? 'Valore del blocco assemblato (somma dei due elementi)' : 'Valore del blocco'));
+        pickBox.appendChild(SC.matrixView(K, { rowHead: ['δuₓ', 'δuᵧ', 'δu_z'], colHead: ['uₓ', 'uᵧ', 'u_z'], fmt: (v) => (Math.abs(v) < 1e-12 ? '0' : v.toFixed(4)), hl: (i, j) => i === b && j === a }));
+        pickBox.appendChild(h('p.small.muted', `Sezione quadrata 1×1, elementi B${st.nn} di lunghezza 1, materiale isotropo E = 1, ν = 0.3 (C₁₁ = C₂₂ = C₃₃ = λ + 2G, C₁₂ = λ, C₄₄ = C₅₅ = C₆₆ = G). Gli stessi integrali del solutore delle dashboard 8 e 10.`));
+      };
+
       /* ---------------- loop counters */
       const loops = h('div.loops'), info = h('div.formula'), stats = h('div.stats');
       const ui = () => {
@@ -4173,7 +4268,7 @@ window.SC = window.SC || { sections: [] };
         stats.appendChild(SC.stat(ndof(), 'DOF totali'));
         stats.appendChild(SC.stat(3 * M(), 'DOF per nodo'));
       };
-      const redraw = () => { mat.redraw(); elem.redraw(); ui(); };
+      const redraw = () => { mat.redraw(); elem.redraw(); ui(); pickUI(); };
       const loop = (t) => {
         if (!st.play || !mat.isConnected) { timer = null; return; }
         if (last) acc += (t - last) / 1000 * st.speed;
@@ -4205,7 +4300,8 @@ window.SC = window.SC || { sections: [] };
         h('div.note', { html: 'Blu: posizioni con un contributo. <b style="color:var(--warm)">Arancione</b>: posizioni in cui si sommano i contributi di due elementi (il nodo in comune).' }));
 
       body.appendChild(h('div.grid.stage',
-        h('div', h('div.card', h('h3', 'Matrice di rigidezza globale', h('span.slidetag', 'slide 41, 44')), mat)),
+        h('div', h('div.card', h('h3', 'Matrice di rigidezza globale', h('span.slidetag', 'slide 41, 44')), mat),
+          h('div.card.sec-hl', { style: { marginTop: '12px' } }, h('h3', 'Il blocco selezionato: da quali indici nasce e il suo nucleo'), pickBox)),
         h('div', ctrl,
           h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Indici correnti'), loops, info, stats))));
       body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Elemento e funzioni della sezione'), elem,
