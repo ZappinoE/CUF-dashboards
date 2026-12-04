@@ -24,6 +24,7 @@ JS_ORDER = [
     "sec_assemblaggio.js",
     "sec_box.js",
     "sec_navier.js",
+    "sec_sandwich.js",
     "main.js",
 ]
 

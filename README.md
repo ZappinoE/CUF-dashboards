@@ -11,7 +11,7 @@ nel browser, anche offline, o si proietta in aula.
 | # | Dashboard | Cosa mostra |
 |---|-----------|-------------|
 | 1 | Lamina ortotropa | Rigidezze fuori asse Q̄(θ), moduli ingegneristici, accoppiamento taglio-estensione |
-| 2 | Laminato e free-edge | Matrici ABD, tensioni nello spessore, mismatch di Poisson tra le lamine |
+| 2 | Laminato e free-edge | Matrici ABD, tensioni nello spessore, mismatch di Poisson tra le lamine; laminato diviso e curvatura dei laminati non simmetrici |
 | 3 | Modelli classici | EB, Timoshenko, Kirchhoff, Mindlin: spider trascinabile delle variabili generalizzate, deformata 3D e verifica delle tre ipotesi |
 | 4 | Cinematica della trave | Termini dell'espansione di Taylor F(x,z) attivabili uno a uno: ogni termine è un modo di deformarsi |
 | 5 | Cinematica della piastra | Kirchhoff, Mindlin, ordine superiore e zig-zag a confronto; ipotesi sulla normale |
@@ -20,9 +20,10 @@ nel browser, anche offline, o si proietta in aula.
 | 8 | Assemblaggio a quattro cicli | Riempimento animato della matrice globale (cicli e, i, j, τ, s) |
 | 9 | Trave in parete sottile | Solutore CUF reale (TE1–TE6): statica e modale, distorsione della sezione |
 | 10 | Piastra laminata | Soluzione di Navier (Pagano): CLT, FSDT, ESL TE, Layer-Wise a confronto |
+| 11 | Piastre sandwich | Benchmark di Pagano del libro (§15.4.2): densità del core, flessione locale delle facce, zig-zag, errore dei modelli ESL |
 
-Le dashboard 9 e 10 eseguono un vero solutore agli elementi finiti/Navier in JavaScript, verificato
-rispetto a Eulero-Bernoulli e alla soluzione 3D di Pagano.
+Le dashboard 9, 10 e 11 eseguono un vero solutore agli elementi finiti/Navier in JavaScript, verificato
+rispetto a Eulero-Bernoulli, alla soluzione 3D di Pagano e alla Tabella 15.1 del libro (sandwich).
 
 ## Struttura
 

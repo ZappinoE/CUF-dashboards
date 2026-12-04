@@ -16,6 +16,8 @@
     '[0/90]s': [0, 90, 90, 0],
     '[90/0]s': [90, 0, 0, 90],
     '[0/90] antisimm.': [0, 90],
+    '[0₂/90₂] non simm.': [0, 0, 90, 90],
+    '[0/45/90] non simm.': [0, 45, 90],
     '[±45]s': [45, -45, -45, 45],
     '[0/±45/90]s': [0, 45, -45, 90, 90, -45, 45, 0],
     '[30/-30]': [30, -30],
@@ -27,7 +29,7 @@
     kicker: 'Limiti FEM classico · materiali compositi · free-edge',
     lead: 'Le lamine incollate sono costrette a deformarsi insieme: le deformazioni nel piano sono continue nello spessore, le tensioni no. Ai bordi liberi le lamine vorrebbero contrarsi in modo diverso e nascono tensioni interlaminari (σzz, τxz, τyz) che la cinematica classica non può descrivere.',
     mount(body) {
-      const st = { mat: 'cfrp', t: 0.125, stack: PRESETS['[0/±45/90]s'].map((th) => ({ th })), load: [100, 0, 0, 0, 0, 0], view: 'free', amp: 1 };
+      const st = { mat: 'cfrp', t: 0.125, stack: PRESETS['[0/±45/90]s'].map((th) => ({ th })), load: [100, 0, 0, 0, 0, 0], view: 'free', amp: 1, cut: null };
 
       const compute = () => {
         const m = MAT.lib[st.mat];
@@ -50,6 +52,36 @@
         const e0 = [sol[0], sol[1], sol[2]], kap = [sol[3], sol[4], sol[5]];
         return { A, B, D, plies, H, e0, kap };
       };
+      /* Cut the laminate at an interface and load every part by itself: it carries the in-plane
+         force it had in the bonded laminate, applied on its own mid-plane (no moment). An
+         unsymmetric part (B != 0) then bends and twists; bonded, the parts must share one
+         curvature, and the moments that prevent the bending pass through the interface. */
+      const splitParts = (R, cut) => {
+        const parts = [R.plies.slice(0, cut), R.plies.slice(cut)];
+        return parts.map((pl) => {
+          const zb = pl[0].z0, zt = pl[pl.length - 1].z1, zm = (zb + zt) / 2;
+          const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], B = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], D = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+          const N = [0, 0, 0], M = [0, 0, 0];
+          pl.forEach((p) => {
+            const a0 = p.z0 - zm, a1 = p.z1 - zm, z0 = p.z0, z1 = p.z1;
+            const I0 = z1 - z0, I1 = (z1 * z1 - z0 * z0) / 2, I2 = (z1 ** 3 - z0 ** 3) / 3;
+            const e = R.e0, k = R.kap;
+            for (let i = 0; i < 3; i++) {
+              for (let j = 0; j < 3; j++) {
+                A[i][j] += p.Qb[i][j] * (a1 - a0);
+                B[i][j] += p.Qb[i][j] * (a1 * a1 - a0 * a0) / 2;
+                D[i][j] += p.Qb[i][j] * (a1 ** 3 - a0 ** 3) / 3;
+                N[i] += p.Qb[i][j] * (e[j] * I0 + k[j] * I1);
+                M[i] += p.Qb[i][j] * (e[j] * (I1 - zm * I0) + k[j] * (I2 - zm * I1));
+              }
+            }
+          });
+          const ABD = [0, 1, 2].map((i) => [...A[i], ...B[i]]).concat([0, 1, 2].map((i) => [...B[i], ...D[i]]));
+          const sol = LA.solve(ABD, [...N, 0, 0, 0]);
+          const Bz = B.flat().every((v) => Math.abs(v) < 1e-6 * Math.abs(A[0][0]) * (zt - zb));
+          return { plies: pl, zb, zt, zm, N, M, e0: sol.slice(0, 3), kap: sol.slice(3), sym: Bz };
+        });
+      };
 
       /* ---------------- 3D: plies free or bonded */
       const v3 = new SC.View3D('h420');
@@ -57,50 +89,106 @@
       let R = null;
       v3.build = (v) => {
         if (!R) return;
-        const n = R.plies.length, Lx = 2, Wy = 1.3, tv = Math.min(0.12, 0.6 / n);
-        const gap = st.view === 'free' ? tv * 0.9 : 0;
+        const n = R.plies.length, Lx = 2, Wy = 1.3, tv = Math.min(0.12, 0.6 / n), SCL = 0.1;   // 1 view unit = 0.1 m
+        const mode = st.view;
+        const gap = mode === 'free' ? tv * 0.9 : 0, cutGap = mode === 'split' ? 0.45 : 0;
         const ex = R.e0[0] || 1e-30;
-        // strains of every ply: imposed the laminate e_x, free in e_y and gamma (sigma_y = tau_xy = 0)
-        const strains = R.plies.map((p) => {
-          if (st.view === 'free') return [ex, p.S[0][1] / p.S[0][0] * ex, p.S[0][2] / p.S[0][0] * ex];
-          return R.e0;
+        // deformation state {e, k} of every ply
+        let parts = null;
+        const state = R.plies.map((p, i) => {
+          if (mode === 'free') return { e: [ex, p.S[0][1] / p.S[0][0] * ex, p.S[0][2] / p.S[0][0] * ex], k: [0, 0, 0] };
+          if (mode === 'bonded') return { e: R.e0, k: R.kap };
+          return null;
         });
-        const emax = Math.max(...strains.flat().map(Math.abs), 1e-30);
-        const k = 0.18 * st.amp / emax;
-        const tot = n * tv + (n - 1) * gap;
+        if (mode === 'split') {
+          parts = splitParts(R, cutOf(n));
+          R.plies.forEach((p, i) => { const q = parts[i < parts[0].plies.length ? 0 : 1]; state[i] = { e: q.e0, k: q.kap, part: q }; });
+        }
+        const dispAt = (sx, x, y) => {      // physical displacement [m] of the reference surface
+          const X = x * SCL, Y = y * SCL, e = sx.e, k = sx.k;
+          return [e[0] * X + 0.5 * e[2] * Y, 0.5 * e[2] * X + e[1] * Y, -0.5 * (k[0] * X * X + k[1] * Y * Y + k[2] * X * Y)];
+        };
+        let umax = 1e-30;
+        state.forEach((sx) => [[-1, -1], [1, -1], [1, 1], [-1, 1], [1, 0], [0, 1]].forEach(([a, b]) => { umax = Math.max(umax, Math.hypot(...dispAt(sx, a * Lx / 2, b * Wy / 2))); }));
+        const kf = 0.28 * st.amp / (umax / SCL);
+        const tot = n * tv + (n - 1) * gap + cutGap;
+        const nx = mode === 'free' ? 1 : 10, ny = mode === 'free' ? 1 : 7;
         R.plies.forEach((p, i) => {
-          const e = strains[i];
-          const z0 = -tot / 2 + i * (tv + gap), z1 = z0 + tv;
-          const P = (x, y, z) => [x + k * (e[0] * x + 0.5 * e[2] * y), y + k * (0.5 * e[2] * x + e[1] * y), z];
+          const sx = state[i];
+          const above = mode === 'split' && i >= parts[0].plies.length ? cutGap : 0;
+          const z0 = -tot / 2 + i * (tv + gap) + above, z1 = z0 + tv;
+          const P = (x, y, z) => { const u = dispAt(sx, x, y); return [x + kf * u[0] / SCL, y + kf * u[1] / SCL, z + kf * u[2] / SCL]; };
           const col = SC.hex(angColor(p.th));
-          const c = [[-Lx / 2, -Wy / 2], [Lx / 2, -Wy / 2], [Lx / 2, Wy / 2], [-Lx / 2, Wy / 2]];
-          const top = c.map(([x, y]) => P(x, y, z1)), bot = c.map(([x, y]) => P(x, y, z0));
-          v.poly(top, col, { stroke: 'rgba(10,15,30,0.6)' });
-          v.poly(bot.slice().reverse(), col, { stroke: 'rgba(10,15,30,0.6)' });
-          for (let s = 0; s < 4; s++) {
-            const q = (s + 1) % 4;
-            const freeEdge = st.view === 'bonded' && (s === 0 || s === 2);
-            v.poly([bot[s], bot[q], top[q], top[s]], freeEdge ? [col[0] * 0.8 + 50, col[1] * 0.7, col[2] * 0.7] : col, { stroke: 'rgba(10,15,30,0.6)' });
+          const gx = (a) => -Lx / 2 + Lx * a / nx, gy = (b) => -Wy / 2 + Wy * b / ny;
+          for (let a = 0; a < nx; a++) for (let b = 0; b < ny; b++) {
+            const c = [[gx(a), gy(b)], [gx(a + 1), gy(b)], [gx(a + 1), gy(b + 1)], [gx(a), gy(b + 1)]];
+            v.poly(c.map(([x, y]) => P(x, y, z1)), col, { stroke: nx > 1 ? 'rgba(10,15,30,0.25)' : 'rgba(10,15,30,0.6)', lw: 0.6 });
+            v.poly(c.map(([x, y]) => P(x, y, z0)).reverse(), col, { stroke: 'rgba(10,15,30,0.25)', lw: 0.6 });
           }
+          // side walls
+          const edges = [[(t) => [gx(t), -Wy / 2], nx, true], [(t) => [Lx / 2, gy(t)], ny, false], [(t) => [gx(nx - t), Wy / 2], nx, true], [(t) => [-Lx / 2, gy(ny - t)], ny, false]];
+          edges.forEach(([f, m, isFree]) => {
+            for (let t = 0; t < m; t++) {
+              const [xa, ya] = f(t), [xb, yb] = f(t + 1);
+              const fe = mode === 'bonded' && isFree;
+              v.poly([P(xa, ya, z0), P(xb, yb, z0), P(xb, yb, z1), P(xa, ya, z1)], fe ? [col[0] * 0.8 + 50, col[1] * 0.7, col[2] * 0.7] : col, { stroke: 'rgba(10,15,30,0.5)', lw: 0.6 });
+            }
+          });
           // fibre direction on the top face
-          const t = p.th * Math.PI / 180;
-          const d = [Math.cos(t), Math.sin(t)];
+          const t = p.th * Math.PI / 180, d = [Math.cos(t), Math.sin(t)];
           for (let j = -4; j <= 4; j++) {
             const o = [-d[1] * j * 0.13, d[0] * j * 0.13];
-            const a = [o[0] - d[0] * 0.5, o[1] - d[1] * 0.5], b = [o[0] + d[0] * 0.5, o[1] + d[1] * 0.5];
-            v.line(P(a[0] * 0.9, a[1] * 0.9, z1), P(b[0] * 0.9, b[1] * 0.9, z1), 'rgba(250,250,255,0.55)', { lw: 1, bias: -0.01 });
+            const pts = [];
+            for (let m = 0; m <= 6; m++) { const r = -0.45 + 0.9 * m / 6; pts.push(P(o[0] + d[0] * r, o[1] + d[1] * r, z1)); }
+            v.polyline(pts, 'rgba(250,250,255,0.55)', { lw: 1, bias: -0.01 });
           }
           v.text(P(Lx / 2 + 0.25, Wy / 2, (z0 + z1) / 2), p.th + '°', angColor(p.th), { font: '600 12px JetBrains Mono, monospace' });
         });
         // undeformed outline of the stack
         const c = [[-Lx / 2, -Wy / 2], [Lx / 2, -Wy / 2], [Lx / 2, Wy / 2], [-Lx / 2, Wy / 2]];
         c.forEach((q, i) => { const r = c[(i + 1) % 4]; v.line([q[0], q[1], -tot / 2 - 0.05], [r[0], r[1], -tot / 2 - 0.05], 'rgba(139,156,192,0.6)', { dash: [4, 4] }); });
-        if (st.view === 'bonded') {
+        if (mode === 'bonded') {
           v.text([0, -Wy / 2 - 0.25, tot / 2 + 0.15], 'bordo libero y = −b/2: τyz, σzz ≠ 0', '#f87171', { font: '600 12px Inter' });
           v.text([0, Wy / 2 + 0.25, tot / 2 + 0.15], 'bordo libero y = +b/2', '#f87171', { font: '600 12px Inter' });
+          const kk = Math.hypot(...R.kap);
+          if (kk > 1e-9) v.text([0, 0, tot / 2 + 0.55], 'B ≠ 0: il laminato si incurva anche sotto solo Nx', '#facc15', { font: '600 12px Inter' });
+        }
+        if (mode === 'split') {
+          parts.forEach((q, j) => {
+            const z = j ? tot / 2 + 0.2 : -tot / 2 - 0.25;
+            v.text([-Lx / 2 - 0.15, -Wy / 2 - 0.2, z], (j ? 'parte superiore' : 'parte inferiore') + ' · κx = ' + SC.fmt(q.kap[0], 3) + ' 1/m', j ? '#facc15' : '#34d399', { font: '600 12px Inter', align: 'left' });
+          });
         }
         v.axes([-Lx / 2 - 0.35, -Wy / 2 - 0.35, -tot / 2], 0.35);
-        if (!v._fitted) v.fit([[-1.15, -0.75, -0.35], [1.15, 0.75, 0.35]], 0.82);
+        if (!v._fitted) v.fit([[-1.15, -0.75, -0.45], [1.15, 0.75, 0.45]], 0.82);
+      };
+
+      /* ---------------- split panel */
+      const splitBox = h('div');
+      const cutOf = (n) => Math.max(1, Math.min(n - 1, st.cut == null ? Math.floor(n / 2) : st.cut));
+      const buildSplit = () => {
+        splitBox.innerHTML = '';
+        if (!R || st.view !== 'split') return;
+        const n = R.plies.length;
+        if (n < 2) { splitBox.appendChild(h('p.small.muted', 'Servono almeno due lamine per dividere il laminato.')); return; }
+        st.cut = cutOf(n);
+        const parts = splitParts(R, st.cut);
+        const lab = (pl) => '[' + pl.map((p) => p.th).reverse().join('/') + ']';
+        splitBox.appendChild(SC.sliderRow('Interfaccia di taglio (lamine sotto il taglio)', 1, n - 1, 1, st.cut, (v) => { st.cut = v; buildSplit(); v3.request(); }, (v) => v + ' / ' + n));
+        const tbl = h('table.t',
+          h('tr', h('th', ''), h('th', 'Sequenza'), h('th', 'B'), h('th', 'κx [1/m]'), h('th', 'κy [1/m]'), h('th', 'κxy [1/m]')),
+          ...parts.slice().reverse().map((q, j) => h('tr',
+            h('td', { style: { color: j ? '#34d399' : '#facc15', fontWeight: 600 } }, j ? 'inferiore' : 'superiore'),
+            h('td.mono', lab(q.plies)),
+            h('td', h('span.tag.' + (q.sym ? 'g' : 'r'), q.sym ? '= 0' : '≠ 0')),
+            h('td.mono', SC.fmt(q.kap[0], 3)), h('td.mono', SC.fmt(q.kap[1], 3)), h('td.mono', SC.fmt(q.kap[2], 3)))),
+          h('tr.hl', h('td', 'incollato'), h('td.mono', lab(R.plies)), h('td', ''), h('td.mono', SC.fmt(R.kap[0], 3)), h('td.mono', SC.fmt(R.kap[1], 3)), h('td.mono', SC.fmt(R.kap[2], 3))));
+        splitBox.appendChild(tbl);
+        splitBox.appendChild(h('p.small.muted', 'Ogni parte è caricata da sola con la forza nel piano che portava nel laminato incollato, applicata sul proprio piano medio.'));
+        const dk = Math.hypot(parts[0].kap[0] - parts[1].kap[0], parts[0].kap[1] - parts[1].kap[1], parts[0].kap[2] - parts[1].kap[2]);
+        splitBox.appendChild(h('div.note' + (dk > 1e-6 ? '.warn' : '.ok'), dk > 1e-6
+          ? 'Separate, le due parti si incurvano in modo diverso perché sono laminati non simmetrici (B ≠ 0): l’accoppiamento membrana-flessione trasforma la trazione in curvatura. Incollate devono avere la stessa curvatura: i momenti che lo impediscono passano attraverso l’interfaccia come tensioni interlaminari (τxz, σzz), concentrate vicino ai bordi e alle zone di introduzione del carico.'
+          : 'Le due parti hanno la stessa curvatura anche separate (sono simmetriche o il taglio non crea accoppiamento): l’interfaccia non deve trasmettere momenti.'));
       };
 
       /* ---------------- plots */
@@ -176,7 +264,8 @@
           h('span.tag.' + (a16 ? 'r' : 'g'), a16 ? 'A₁₆ ≠ 0: estensione-taglio' : 'A₁₆ = A₂₆ = 0: bilanciato'),
           h('span.tag.' + (d16 ? 'j' : 'g'), d16 ? 'D₁₆ ≠ 0: flessione-torsione' : 'D₁₆ = D₂₆ = 0')));
         flags.appendChild(h('div.stats',
-          SC.stat(SC.fmt(R.e0[0] * 1e6, 1), 'εx⁰ [με]'), SC.stat(SC.fmt(R.e0[1] * 1e6, 1), 'εy⁰ [με]'), SC.stat(SC.fmt(R.kap[0], 3), 'κx [1/m]')));
+          SC.stat(SC.fmt(R.e0[0] * 1e6, 1), 'εx⁰ [με]'), SC.stat(SC.fmt(R.e0[1] * 1e6, 1), 'εy⁰ [με]'),
+          SC.stat(SC.fmt(R.kap[0], 3), 'κx [1/m]'), SC.stat(SC.fmt(R.kap[1], 3), 'κy [1/m]'), SC.stat(SC.fmt(R.kap[2], 3), 'κxy [1/m]')));
       };
 
       /* ---------------- stack editor */
@@ -198,25 +287,34 @@
 
       const update = () => {
         R = compute();
-        abd(); plots(); pmis.redraw(); v3.request();
+        abd(); plots(); pmis.redraw(); buildSplit(); v3.request();
       };
       const loadRow = (k, lab) => SC.control(lab, SC.num(st.load[k], (v) => { st.load[k] = v; update(); }));
       const ctrl = h('div.card',
         h('h3', 'Laminato'),
         SC.control('Materiale', SC.select(['cfrp', 'gfrp', 'kevlar', 'pagano'].map((k) => ({ v: k, t: MAT.lib[k].name })), st.mat, (v) => { st.mat = v; update(); })),
-        SC.control('Sequenza tipica', SC.select(Object.keys(PRESETS).map((k) => ({ v: k, t: k })), '[0/±45/90]s', (v) => { st.stack = PRESETS[v].map((th) => ({ th })); buildStack(); update(); })),
+        SC.control('Sequenza tipica', SC.select(Object.keys(PRESETS).map((k) => ({ v: k, t: k })), '[0/±45/90]s', (v) => { st.stack = PRESETS[v].map((th) => ({ th })); st.cut = null; buildStack(); update(); })),
         SC.sliderRow('Spessore lamina [mm]', 0.05, 1, 0.005, st.t, (v) => { st.t = v; update(); }),
         stackBox,
         h('h3', { style: { marginTop: '14px' } }, 'Carichi per unità di larghezza'),
         h('div.row', loadRow(0, 'Nx [N/mm]'), loadRow(1, 'Ny [N/mm]'), loadRow(2, 'Nxy [N/mm]')),
         h('div.row', loadRow(3, 'Mx [N]'), loadRow(4, 'My [N]'), loadRow(5, 'Mxy [N]')));
 
-      const viewSeg = SC.seg([{ v: 'free', t: 'Lamine libere' }, { v: 'bonded', t: 'Lamine incollate' }], st.view, (v) => { st.view = v; v3.request(); });
+      const viewSeg = SC.seg([{ v: 'free', t: 'Lamine libere' }, { v: 'bonded', t: 'Incollate (CLT)' }, { v: 'split', t: 'Laminato diviso' }], st.view, (v) => { st.view = v; viewNote(); buildSplit(); v3.request(); });
+      const noteBox = h('p.small.muted');
+      const viewNote = () => {
+        noteBox.innerHTML = {
+          free: 'Lamine libere: ognuna, allungata della stessa εx, si contrae (εy) e scorre (γxy) a modo suo.',
+          bonded: 'Lamine incollate (CLT): tutte hanno ε(z) = ε⁰ + z κ. Se il laminato non è simmetrico (B ≠ 0) un carico nel piano lo fa anche <b>incurvare</b> e svergolare. La differenza rispetto alle lamine libere è trasmessa da tensioni interlaminari concentrate ai bordi liberi.',
+          split: '<b>Laminato diviso</b>: tagliando il laminato a un’interfaccia, ogni parte mantiene le forze che portava ma perde le tensioni interlaminari. Ogni metà di un laminato simmetrico è non simmetrica e si incurva in verso opposto all’altra: l’incollaggio lo impedisce.',
+        }[st.view];
+      };
+      viewNote();
       const card3d = h('div.card',
         h('div.row', { style: { marginBottom: '8px' } }, h('h3', { style: { margin: 0 } }, 'Perché nasce il free-edge', h('span.slidetag', 'slide 10-11')), viewSeg),
         v3.wrap,
         SC.sliderRow('Amplificazione', 0.2, 2.5, 0.05, st.amp, (v) => { st.amp = v; v3.request(); }),
-        h('p.small.muted', 'Lamine libere: ognuna, allungata della stessa εx, si contrae (εy) e scorre (γxy) a modo suo. Lamine incollate: tutte devono avere la stessa deformazione del laminato; la differenza è trasmessa da tensioni interlaminari concentrate vicino ai bordi liberi.'));
+        noteBox, splitBox);
 
       body.appendChild(h('div.grid.stage', h('div', card3d,
         h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Mismatch di Poisson e di taglio tra le lamine'), pmis)), ctrl));

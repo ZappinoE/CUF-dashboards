@@ -8,7 +8,7 @@
     ['Modulo 1 · Limiti dei modelli classici', ['lamina', 'laminato']],
     ['Modulo 2 · Modelli cinematici avanzati', ['classici', 'trave', 'piastra', 'taylor']],
     ['Modulo 3 · Carrera Unified Formulation', ['nucleo', 'assemblaggio']],
-    ['Applicazioni', ['box', 'navier']],
+    ['Applicazioni', ['box', 'navier', 'sandwich']],
   ];
   SC.ORDER = ORDER;
   const list = document.getElementById('nav-list');

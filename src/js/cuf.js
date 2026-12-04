@@ -246,7 +246,7 @@
     pagano: { name: 'Pagano (E1/E2 = 25)', E1: 25e9, E2: 1e9, E3: 1e9, G12: 0.5e9, G13: 0.5e9, G23: 0.2e9, nu12: 0.25, nu13: 0.25, nu23: 0.25, rho: 1600 },
     gfrp: { name: 'Vetro/epossidica (E-glass)', E1: 38.6e9, E2: 8.27e9, E3: 8.27e9, G12: 4.14e9, G13: 4.14e9, G23: 3.0e9, nu12: 0.26, nu13: 0.26, nu23: 0.38, rho: 1800 },
     kevlar: { name: 'Kevlar/epossidica', E1: 76e9, E2: 5.5e9, E3: 5.5e9, G12: 2.3e9, G13: 2.3e9, G23: 1.6e9, nu12: 0.34, nu13: 0.34, nu23: 0.45, rho: 1380 },
-    core: { name: 'Core (nido d\'ape)', E1: 0.276e9, E2: 0.276e9, E3: 3.45e9, G12: 0.1104e9, G13: 0.414e9, G23: 0.414e9, nu12: 0.25, nu13: 0.02, nu23: 0.02, rho: 80 },
+    core: { name: 'Core (nido d’ape, Pagano)', E1: 0.04e9, E2: 0.04e9, E3: 0.5e9, G12: 0.016e9, G13: 0.06e9, G23: 0.06e9, nu12: 0.25, nu13: 0.02, nu23: 0.02, rho: 80 },   // Pagano (1970) sandwich core, same scale as 'pagano' (E_T = 1)
   };
   /** engineering constants of a material (isotropic expanded) */
   MAT.eng = function (m) {
