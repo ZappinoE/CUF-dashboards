@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CUF · Dashboard didattiche</title>
+  <link rel="icon" type="image/png" href="{{LOGO_ICON}}">
+  <style>
+{{CSS}}
+  </style>
+  <script>try { if (localStorage.getItem('mul2.theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) { /* no storage */ }</script>
+</head>
+<body>
+  <div class="app">
+    <aside class="nav" id="nav">
+      <div class="brand">
+        <a class="logo-badge" href="#home" title="MUL2"><img class="logo-ink ink-white" src="{{LOGO_WHITE}}" alt="MUL2"><img class="logo-ink ink-black" src="{{LOGO_BLACK}}" alt="MUL2"></a>
+        <div class="brand-sub">Carrera Unified Formulation · Blocco 1</div>
+      </div>
+      <nav id="nav-list"></nav>
+      <div class="nav-foot">
+        <span>3D: trascina per ruotare · rotella zoom · shift+trascina sposta · doppio clic reset</span>
+        <span>MUL2 Lab · Politecnico di Torino</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="head">
+        <button class="nav-toggle" id="nav-toggle" aria-label="Menu">&#9776;</button>
+        <div class="head-text">
+          <div class="kicker" id="sec-kicker"></div>
+          <h1 id="sec-title"></h1>
+          <p class="lead" id="sec-lead"></p>
+        </div>
+        <a class="logo-badge head-logo" href="#home" title="MUL2"><img class="logo-ink ink-white" src="{{LOGO_WHITE}}" alt="MUL2"><img class="logo-ink ink-black" src="{{LOGO_BLACK}}" alt="MUL2"></a>
+        <button class="theme-btn" title="Tema chiaro / scuro"></button>
+      </header>
+      <section id="sec-body" class="body"></section>
+    </main>
+  </div>
+  <script>
+{{JS}}
+  </script>
+</body>
+</html>
