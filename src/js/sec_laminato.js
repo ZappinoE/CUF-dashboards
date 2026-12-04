@@ -18,6 +18,8 @@
     '[0/90] antisimm.': [0, 90],
     '[0₂/90₂] non simm.': [0, 0, 90, 90],
     '[0/45/90] non simm.': [0, 45, 90],
+    '[0/45] non simm., sbilanciato': [0, 45],
+    '[0/30] non simm., sbilanciato': [0, 30],
     '[±45]s': [45, -45, -45, 45],
     '[0/±45/90]s': [0, 45, -45, 90, 90, -45, 45, 0],
     '[30/-30]': [30, -30],
@@ -174,7 +176,7 @@
         st.cut = cutOf(n);
         const parts = splitParts(R, st.cut);
         const lab = (pl) => '[' + pl.map((p) => p.th).reverse().join('/') + ']';
-        splitBox.appendChild(SC.sliderRow('Interfaccia di taglio (lamine sotto il taglio)', 1, n - 1, 1, st.cut, (v) => { st.cut = v; buildSplit(); v3.request(); }, (v) => v + ' / ' + n));
+        splitBox.appendChild(SC.sliderRow('Interfaccia di taglio (lamine sotto il taglio)', 1, n - 1, 1, st.cut, (v) => { st.cut = v; buildSplit(); secv.redraw(); v3.request(); }, (v) => v + ' / ' + n));
         const tbl = h('table.t',
           h('tr', h('th', ''), h('th', 'Sequenza'), h('th', 'B'), h('th', 'κx [1/m]'), h('th', 'κy [1/m]'), h('th', 'κxy [1/m]')),
           ...parts.slice().reverse().map((q, j) => h('tr',
@@ -194,6 +196,86 @@
       /* ---------------- plots */
       const pe = new SC.Plot2D('h280'), ps1 = new SC.Plot2D('h280'), ps2 = new SC.Plot2D('h280'), ps3 = new SC.Plot2D('h280');
       const pmis = SC.canvas2d('h240', (ctx, W, Hh) => drawMismatch(ctx, W, Hh));
+      /* ---------------- cross-section y-z: Poisson contraction and bending of the section */
+      const secv = SC.canvas2d('h300', (ctx, W, Hh) => {
+        if (!R) return;
+        const n = R.plies.length, mode = st.view, SCL = 0.1, b = 1.3;          // width in view units (0.13 m)
+        const ex = R.e0[0] || 1e-30;
+        let parts = null;
+        const S = R.plies.map((p) => {
+          if (mode === 'free') return { e: [ex, p.S[0][1] / p.S[0][0] * ex, 0], k: [0, 0, 0], zm: (p.z0 + p.z1) / 2 };
+          return { e: R.e0, k: R.kap, zm: 0 };
+        });
+        if (mode === 'split' && n > 1) {
+          parts = splitParts(R, cutOf(n));
+          R.plies.forEach((p, i) => { const q = parts[i < parts[0].plies.length ? 0 : 1]; S[i] = { e: q.e0, k: q.kap, zm: q.zm }; });
+        }
+        // displacement of the section point (y, z) at x = 0: v along y, w along z [m]
+        const dsp = (sx, y, z) => { const Y = y * SCL; return [(sx.e[1] + (z - sx.zm) * sx.k[1]) * Y, -0.5 * sx.k[1] * Y * Y]; };
+        let um = 1e-30;
+        R.plies.forEach((p, i) => [p.z0, p.z1].forEach((z) => [-b / 2, b / 2].forEach((y) => { um = Math.max(um, Math.hypot(...dsp(S[i], y, z))); })));
+        const kf = 0.11 * b * st.amp / (um / SCL);
+        const tdraw = Math.min(26, (Hh - 120) / n), gapP = mode === 'split' ? 34 : 0;
+        const sy = (W - 150) / (b * 1.3), cx = W / 2 - 30;
+        const totP = n * tdraw + gapP, top0 = Hh / 2 - totP / 2 + 8;
+        const zPix = (i, f) => {                        // pixel z of ply i at fraction f (0 bottom, 1 top)
+          const above = parts && i >= parts[0].plies.length ? 0 : gapP;
+          return top0 + (n - 1 - i) * tdraw + (1 - f) * tdraw + above;
+        };
+        const T = (i, y, f) => {
+          const p = R.plies[i], z = p.z0 + (p.z1 - p.z0) * f, d = dsp(S[i], y, z);
+          return [cx + sy * (y + kf * d[0] / SCL), zPix(i, f) - sy * kf * d[1] / SCL];
+        };
+        // undeformed outline
+        ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(200,210,235,0.45)'; ctx.lineWidth = 1;
+        ctx.strokeRect(cx - sy * b / 2, top0, sy * b, totP); ctx.setLineDash([]);
+        const m = 24;
+        R.plies.forEach((p, i) => {
+          ctx.beginPath();
+          for (let j = 0; j <= m; j++) { const q = T(i, -b / 2 + b * j / m, 1); j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
+          for (let j = m; j >= 0; j--) { const q = T(i, -b / 2 + b * j / m, 0); ctx.lineTo(q[0], q[1]); }
+          ctx.closePath(); ctx.fillStyle = angColor(p.th); ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1;
+          ctx.strokeStyle = 'rgba(10,15,30,0.7)'; ctx.lineWidth = 1; ctx.stroke();
+          const r = T(i, b / 2, 0.5);
+          ctx.fillStyle = angColor(p.th); ctx.font = '600 11px JetBrains Mono, monospace'; ctx.textAlign = 'left';
+          ctx.fillText(p.th + '°', r[0] + 10, r[1] + 4);
+          if (mode === 'free') { ctx.fillStyle = '#8b9cc0'; ctx.fillText('εy ' + SC.fmt(S[i].e[1] * 1e6, 0) + ' με', r[0] + 52, r[1] + 4); }
+        });
+        // free edges: where the plies are forced to the same contraction
+        if (mode === 'bonded' && n > 1) {
+          for (let i = 1; i < n; i++) [-b / 2, b / 2].forEach((y) => {
+            const q = T(i, y, 0);
+            ctx.fillStyle = 'rgba(248,113,113,0.9)'; ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, 2 * Math.PI); ctx.fill();
+          });
+          ctx.fillStyle = '#f87171'; ctx.font = '600 11px Inter'; ctx.textAlign = 'left';
+          const q = T(n - 1, -b / 2, 1); ctx.fillText('● interfacce ai bordi liberi: τyz, σzz ≠ 0', Math.max(10, q[0]), q[1] - 12);
+        }
+        // mid-plane and its deformed shape
+        if (mode !== 'free') {
+          const groups = parts ? parts.map((q, j) => ({ i0: j ? parts[0].plies.length : 0, sx: S[j ? parts[0].plies.length : 0], zm: q.zm })) : [{ i0: 0, sx: S[0], zm: 0 }];
+          groups.forEach((g) => {
+            ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.6; ctx.setLineDash([6, 4]); ctx.beginPath();
+            for (let j = 0; j <= m; j++) {
+              const y = -b / 2 + b * j / m, d = dsp(g.sx, y, g.zm);
+              // pixel z of the mid-plane of the group
+              const zs = parts ? (g.i0 ? zPix(n - 1, 1) + (zPix(parts[0].plies.length, 0) - zPix(n - 1, 1)) / 2 : zPix(parts[0].plies.length - 1, 1) + (zPix(0, 0) - zPix(parts[0].plies.length - 1, 1)) / 2) : top0 + totP / 2;
+              const px = cx + sy * (y + kf * d[0] / SCL), pz = zs - sy * kf * d[1] / SCL;
+              j ? ctx.lineTo(px, pz) : ctx.moveTo(px, pz);
+            }
+            ctx.stroke(); ctx.setLineDash([]);
+          });
+        }
+        // captions
+        ctx.textAlign = 'left'; ctx.font = '12px Inter'; ctx.fillStyle = '#c9d4ee';
+        ctx.fillText('Sezione trasversale x = cost. (piano y-z), vista nella direzione del carico · spessore non in scala', 10, 18);
+        ctx.fillStyle = '#8b9cc0';
+        let msg;
+        if (mode === 'free') msg = 'Lamine libere: ogni lamina si restringe secondo il proprio Poisson → gradini ai bordi = mismatch';
+        else if (mode === 'split') msg = parts ? `Parte inferiore κy = ${SC.fmt(parts[0].kap[1], 3)} 1/m · parte superiore κy = ${SC.fmt(parts[1].kap[1], 3)} 1/m` : '';
+        else msg = Math.abs(R.kap[1]) > 1e-6 ? `La sezione si inflette: κy = ${SC.fmt(R.kap[1], 3)} 1/m (sezione al centro x = 0: la torsione κxy qui non si vede)` : 'La sezione si restringe ma resta rettilinea (κy = 0)';
+        ctx.fillText(msg, 10, Hh - 12);
+      });
+
       function drawMismatch(ctx, W, Hh) {
         if (!R) return;
         const n = R.plies.length, ex = R.e0[0];
@@ -287,7 +369,7 @@
 
       const update = () => {
         R = compute();
-        abd(); plots(); pmis.redraw(); buildSplit(); v3.request();
+        abd(); plots(); pmis.redraw(); buildSplit(); secNote(); secv.redraw(); v3.request();
       };
       const loadRow = (k, lab) => SC.control(lab, SC.num(st.load[k], (v) => { st.load[k] = v; update(); }));
       const ctrl = h('div.card',
@@ -300,7 +382,7 @@
         h('div.row', loadRow(0, 'Nx [N/mm]'), loadRow(1, 'Ny [N/mm]'), loadRow(2, 'Nxy [N/mm]')),
         h('div.row', loadRow(3, 'Mx [N]'), loadRow(4, 'My [N]'), loadRow(5, 'Mxy [N]')));
 
-      const viewSeg = SC.seg([{ v: 'free', t: 'Lamine libere' }, { v: 'bonded', t: 'Incollate (CLT)' }, { v: 'split', t: 'Laminato diviso' }], st.view, (v) => { st.view = v; viewNote(); buildSplit(); v3.request(); });
+      const viewSeg = SC.seg([{ v: 'free', t: 'Lamine libere' }, { v: 'bonded', t: 'Incollate (CLT)' }, { v: 'split', t: 'Laminato diviso' }], st.view, (v) => { st.view = v; viewNote(); buildSplit(); secNote(); secv.redraw(); v3.request(); });
       const noteBox = h('p.small.muted');
       const viewNote = () => {
         noteBox.innerHTML = {
@@ -313,10 +395,32 @@
       const card3d = h('div.card',
         h('div.row', { style: { marginBottom: '8px' } }, h('h3', { style: { margin: 0 } }, 'Perché nasce il free-edge', h('span.slidetag', 'slide 10-11')), viewSeg),
         v3.wrap,
-        SC.sliderRow('Amplificazione', 0.2, 2.5, 0.05, st.amp, (v) => { st.amp = v; v3.request(); }),
+        SC.sliderRow('Amplificazione', 0.2, 2.5, 0.05, st.amp, (v) => { st.amp = v; v3.request(); secv.redraw(); }),
         noteBox, splitBox);
 
+      const secNoteBox = h('div');
+      const secNote = () => {
+        secNoteBox.innerHTML = '';
+        if (!R) return;
+        const big = (M, ref) => M.some((v) => Math.abs(v) > 1e-6 * ref);
+        const Bnz = big(R.B.flat(), Math.abs(R.A[0][0]) * R.H);
+        const unbal = big([R.A[0][2], R.A[1][2]], Math.abs(R.A[0][0]));
+        const ky = R.kap[1], kxy = R.kap[2];
+        let cls, html;
+        if (Math.abs(ky) > 1e-6) {
+          cls = '.warn';
+          html = `<b>La sezione si inflette</b>: κy = ${SC.fmt(ky, 3)} 1/m${Math.abs(kxy) > 1e-6 ? `, e il laminato si svergola (κxy = ${SC.fmt(kxy, 3)} 1/m)` : ''}. Il laminato è non simmetrico${unbal ? ' e <b>sbilanciato</b> (A₁₆ ≠ 0)' : ''}: le lamine si restringono in modo diverso sopra e sotto il piano medio (Poisson ed estensione-taglio) e questa differenza non si compensa più. Incollate, la contrazione diventa variabile nello spessore e la sezione trasversale si incurva.`;
+        } else if (Bnz) {
+          cls = '';
+          html = '<b>Non simmetrico ma bilanciato</b> (es. cross-ply [0/90]): nella CLT le differenze di Poisson tra 0° e 90° si compensano (B₁₂ = 0, B₂₂ = −B₁₁). Il laminato si incurva solo in x, la sezione trasversale resta rettilinea (κy = 0). Il mismatch rimane come σy diverse da lamina a lamina e tensioni interlaminari ai bordi liberi. Prova [0/45] o [0/30]: con lo sbilanciamento la sezione si inflette.';
+        } else {
+          cls = '.ok';
+          html = '<b>Simmetrico</b>: la sezione si restringe uniformemente e resta piana. Il mismatch di Poisson tra lamine adiacenti genera comunque le tensioni interlaminari ai bordi liberi (punti rossi in «Incollate»).';
+        }
+        secNoteBox.appendChild(h('div.note' + cls, { html }));
+      };
       body.appendChild(h('div.grid.stage', h('div', card3d,
+        h('div.card', { style: { marginTop: '12px' } }, h('h3', 'La sezione trasversale si deforma (piano y-z)'), secv, secNoteBox),
         h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Mismatch di Poisson e di taglio tra le lamine'), pmis)), ctrl));
       body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Teoria classica della laminazione (CLT)'),
         h('div.formula', { html: '{N; M} = [A B; B D] {ε⁰; κ} &nbsp;&nbsp; ε(z) = ε⁰ + z κ &nbsp;&nbsp; σₖ(z) = Q̄ₖ ε(z)' }),
