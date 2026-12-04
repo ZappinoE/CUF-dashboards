@@ -12,15 +12,16 @@ nel browser, anche offline, o si proietta in aula.
 |---|-----------|-------------|
 | 1 | Lamina ortotropa | Rigidezze fuori asse Q̄(θ), moduli ingegneristici, accoppiamento taglio-estensione |
 | 2 | Laminato e free-edge | Matrici ABD, tensioni nello spessore, mismatch di Poisson tra le lamine |
-| 3 | Cinematica della trave | Termini dell'espansione di Taylor F(x,z) attivabili uno a uno: ogni termine è un modo di deformarsi |
-| 4 | Cinematica della piastra | Kirchhoff, Mindlin, ordine superiore e zig-zag a confronto; ipotesi sulla normale |
-| 5 | Espansioni di Taylor e DOF | Triangolo dei monomi, costo computazionale 1D vs 2D vs 3D |
-| 6 | Il nucleo fondamentale | Derivazione in sei passi del nucleo 3×3 e suo calcolo numerico |
-| 7 | Assemblaggio a quattro cicli | Riempimento animato della matrice globale (cicli e, i, j, τ, s) |
-| 8 | Trave in parete sottile | Solutore CUF reale (TE1–TE6): statica e modale, distorsione della sezione |
-| 9 | Piastra laminata | Soluzione di Navier (Pagano): CLT, FSDT, ESL TE, Layer-Wise a confronto |
+| 3 | Modelli classici | EB, Timoshenko, Kirchhoff, Mindlin: spider trascinabile delle variabili generalizzate, deformata 3D e verifica delle tre ipotesi |
+| 4 | Cinematica della trave | Termini dell'espansione di Taylor F(x,z) attivabili uno a uno: ogni termine è un modo di deformarsi |
+| 5 | Cinematica della piastra | Kirchhoff, Mindlin, ordine superiore e zig-zag a confronto; ipotesi sulla normale |
+| 6 | Espansioni di Taylor e DOF | Triangolo dei monomi, costo computazionale 1D vs 2D vs 3D |
+| 7 | Il nucleo fondamentale | Derivazione in sei passi del nucleo 3×3 e suo calcolo numerico |
+| 8 | Assemblaggio a quattro cicli | Riempimento animato della matrice globale (cicli e, i, j, τ, s) |
+| 9 | Trave in parete sottile | Solutore CUF reale (TE1–TE6): statica e modale, distorsione della sezione |
+| 10 | Piastra laminata | Soluzione di Navier (Pagano): CLT, FSDT, ESL TE, Layer-Wise a confronto |
 
-Le dashboard 8 e 9 eseguono un vero solutore agli elementi finiti/Navier in JavaScript, verificato
+Le dashboard 9 e 10 eseguono un vero solutore agli elementi finiti/Navier in JavaScript, verificato
 rispetto a Eulero-Bernoulli e alla soluzione 3D di Pagano.
 
 ## Struttura

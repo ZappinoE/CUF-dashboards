@@ -16,6 +16,7 @@ JS_ORDER = [
     "sec_home.js",
     "sec_lamina.js",
     "sec_laminato.js",
+    "sec_classici.js",
     "sec_trave.js",
     "sec_piastra.js",
     "sec_taylor.js",

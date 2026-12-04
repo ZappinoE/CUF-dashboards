@@ -101,3 +101,17 @@ html[data-theme="light"] .expr .n { color: #047857; }
 html[data-theme="light"] .lblrow .val { color: #8a5a00; }
 html[data-theme="light"] .formula .hl { color: #8a5a00; }
 html[data-theme="light"] .hero .big .hl { color: #8a5a00; }
+
+/* modelli classici */
+.presetgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.btn.sm { padding: 6px 8px; font-size: 12px; text-align: left; line-height: 1.25; }
+.btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.varrow { padding: 6px 0 8px; border-bottom: 1px solid var(--border); }
+.varrow .lbl span:first-child { font-weight: 600; }
+.varrow select.lawsel { margin-top: 6px; width: 100%; font-size: 12px; padding: 4px 6px; }
+.varrow.flash { animation: flashrow 0.9s ease; }
+@keyframes flashrow { 0%, 60% { background: rgba(245, 158, 66, 0.25); } 100% { background: transparent; } }
+.formula.kin { font-size: 17px; line-height: 1.7; margin-bottom: 10px; }
+.formula.kin b { font-weight: 700; }
+.cl-top { grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1.2fr); align-items: stretch; }
+@media (max-width: 1100px) { .cl-top { grid-template-columns: 1fr; } }
