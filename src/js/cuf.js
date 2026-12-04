@@ -691,5 +691,260 @@
     const wmax = prof.uz[Math.floor(nP / 2)];
     return { q, nF, ndof: act.length, prof, h, plies, wmid: wmax, wtop: prof.uz[nP - 1] };
   };
+
+  /* ---------------- localized load: double Fourier series of Navier solutions
+     A patch c x d centred at (x0, y0) carries the pressure p0 (downward):
+       p_mn = 16 p0 / (pi^2 m n) sin(m pi x0/a) sin(m pi c/2a) sin(n pi y0/b) sin(n pi d/2b)
+     For every harmonic the CUF matrix is quadratic in alpha, beta:
+       K = K0 + al Ka + be Kb + al^2 Kaa + al be Kab + be^2 Kbb
+     the six matrices are obtained once from six assemblies, then each harmonic costs one
+     small Cholesky solve. The fields are stored as amplitudes A_mn(z): at a point
+       f(x, y, z) = sum_mn A_mn(z) T_m(x) S_n(y), T, S = sin or cos depending on the field. */
+  const TRIG = { u: ['c', 's'], v: ['s', 'c'], w: ['s', 's'], sxx: ['s', 's'], syy: ['s', 's'], szz: ['s', 's'], sxy: ['c', 'c'], sxz: ['c', 's'], syz: ['s', 'c'] };
+  NAVIER.TRIG = TRIG;
+  NAVIER.patch = function (o) {
+    const th = o.theory, { a, b } = o, L = o.load;
+    // plies and thickness functions, as in solve
+    const plies = [];
+    let h = 0; o.layers.forEach((Ly) => { h += Ly.t; });
+    let z0 = -h / 2;
+    o.layers.forEach((Ly, k) => {
+      const C = MAT.rotZ(MAT.C(Ly.mat), Ly.th || 0);
+      const nsub = th.kind === 'LW' ? (Ly.sub || th.sub || 1) : 1;
+      for (let s = 0; s < nsub; s++) { const t = Ly.t / nsub; plies.push({ z0, z1: z0 + t, C, ply: k }); z0 += t; }
+    });
+    plies.forEach((p) => {
+      let C = p.C;
+      if (th.kind === 'CLT' || th.kind === 'FSDT' || (th.kind === 'TE' && th.N <= 1)) C = MAT.reduced(C);
+      if (th.kind === 'FSDT') { C = C.map((r) => r.slice()); C[3][3] *= 5 / 6; C[4][4] *= 5 / 6; }
+      if (th.kind === 'CLT') { C = C.map((r) => r.slice()); C[3][3] *= 1e5; C[4][4] *= 1e5; }
+      p.Cs = C;
+      p.Ch = (th.kind === 'TE' && th.N <= 1) || th.kind === 'CLT' || th.kind === 'FSDT' ? MAT.reduced(p.C) : p.C;
+    });
+    let nF, evalF, mask = null;
+    if (th.kind === 'LW') {
+      const N = th.N; nF = plies.length * N + 1;
+      evalF = (z, k) => {
+        const p = plies[k], J = (p.z1 - p.z0) / 2, r = (z - p.z0) / J - 1;
+        const { N: Ln, dN } = EXP.lagrange(N + 1, r);
+        const F = new Float64Array(nF), dF = new Float64Array(nF);
+        for (let i = 0; i <= N; i++) { F[k * N + i] = Ln[i]; dF[k * N + i] = dN[i] / J; }
+        return { F, dF };
+      };
+    } else {
+      const N = th.kind === 'TE' ? th.N : 1; nF = N + 1;
+      evalF = (z) => {
+        const zeta = 2 * z / h, F = new Float64Array(nF), dF = new Float64Array(nF);
+        for (let i = 0; i <= N; i++) { F[i] = Math.pow(zeta, i); dF[i] = i ? i * Math.pow(zeta, i - 1) * 2 / h : 0; }
+        return { F, dF };
+      };
+      if (th.kind !== 'TE') mask = (t, c) => !(c === 2 && t > 0);
+    }
+    const nd = 3 * nF;
+    const ng = Math.min(6, th.kind === 'LW' || th.kind === 'TE' ? th.N + 2 : 3);
+    const [gp, gw] = EXP.gauss(ng);
+    // Gauss points with their F, dF (do not depend on alpha, beta)
+    const GP = [];
+    plies.forEach((p, k) => { const J = (p.z1 - p.z0) / 2; gp.forEach((r, g) => { const z = p.z0 + (r + 1) * J; GP.push({ k, w: gw[g] * J, ...evalF(z, k) }); }); });
+    const assemble = (al, be) => {
+      const K = Array.from({ length: nd }, () => new Float64Array(nd));
+      GP.forEach(({ k, w, F, dF }) => {
+        const C = plies[k].Cs;
+        const Bt = [];
+        for (let t = 0; t < nF; t++) Bt.push(F[t] || dF[t] ? [[-al * F[t], 0, 0], [0, -be * F[t], 0], [0, 0, dF[t]], [0, dF[t], be * F[t]], [dF[t], 0, al * F[t]], [be * F[t], al * F[t], 0]] : null);
+        for (let t = 0; t < nF; t++) {
+          if (!Bt[t]) continue;
+          const CB = C.map((row) => [0, 1, 2].map((c) => row[0] * Bt[t][0][c] + row[1] * Bt[t][1][c] + row[2] * Bt[t][2][c] + row[3] * Bt[t][3][c] + row[4] * Bt[t][4][c] + row[5] * Bt[t][5][c]));
+          for (let s = 0; s < nF; s++) {
+            if (!Bt[s]) continue;
+            for (let bb = 0; bb < 3; bb++) for (let c = 0; c < 3; c++) {
+              let v = 0;
+              for (let q = 0; q < 6; q++) v += Bt[s][q][bb] * CB[q][c];
+              K[s * 3 + bb][t * 3 + c] += w * v;
+            }
+          }
+        }
+      });
+      return K;
+    };
+    const act = [];
+    for (let t = 0; t < nF; t++) for (let c = 0; c < 3; c++) if (!mask || mask(t, c)) act.push(t * 3 + c);
+    const na = act.length;
+    const red = (K) => act.map((i) => Float64Array.from(act, (j) => K[i][j]));
+    // probe wave numbers of the order of 1/h keep the differences well conditioned
+    const sp = 1 / h, s2 = sp * sp;
+    const K00 = red(assemble(0, 0)), Kp0 = red(assemble(sp, 0)), Km0 = red(assemble(-sp, 0)), K0p = red(assemble(0, sp)), K0m = red(assemble(0, -sp)), Kpp = red(assemble(sp, sp));
+    const Ka = [], Kb = [], Kaa = [], Kbb = [], Kab = [];
+    for (let i = 0; i < na; i++) {
+      Ka.push(new Float64Array(na)); Kb.push(new Float64Array(na)); Kaa.push(new Float64Array(na)); Kbb.push(new Float64Array(na)); Kab.push(new Float64Array(na));
+      for (let j = 0; j < na; j++) {
+        Ka[i][j] = (Kp0[i][j] - Km0[i][j]) / (2 * sp); Kaa[i][j] = ((Kp0[i][j] + Km0[i][j]) / 2 - K00[i][j]) / s2;
+        Kb[i][j] = (K0p[i][j] - K0m[i][j]) / (2 * sp); Kbb[i][j] = ((K0p[i][j] + K0m[i][j]) / 2 - K00[i][j]) / s2;
+        Kab[i][j] = (Kpp[i][j] - K00[i][j] - sp * (Ka[i][j] + Kb[i][j]) - s2 * (Kaa[i][j] + Kbb[i][j])) / s2;
+      }
+    }
+    // sampling points through the thickness
+    const npz = o.npz || 6, Z = [];
+    plies.forEach((p, k) => { for (let i = 0; i <= npz; i++) { const z = p.z0 + (p.z1 - p.z0) * i / npz; Z.push({ z, k, ply: p.ply, ...evalF(z, k) }); } });
+    const nz = Z.length;
+    const topF = evalF(h / 2, plies.length - 1).F;
+    const fz = Float64Array.from(act, (i) => (i % 3 === 2 ? topF[(i - 2) / 3] : 0));
+    // harmonics
+    const M = o.M || 61, Nn = o.N || 61, harm = [];
+    for (let m = 1; m <= M; m += 2) for (let n = 1; n <= Nn; n += 2) {
+      const pmn = 16 * L.p0 / (Math.PI * Math.PI * m * n) * Math.sin(m * Math.PI * L.x0 / a) * Math.sin(m * Math.PI * L.c / (2 * a)) * Math.sin(n * Math.PI * L.y0 / b) * Math.sin(n * Math.PI * L.d / (2 * b));
+      if (Math.abs(pmn) > 1e-12 * L.p0) harm.push({ m, n, al: m * Math.PI / a, be: n * Math.PI / b, p: pmn });
+    }
+    const FIELDS = Object.keys(TRIG), A = {};
+    FIELDS.forEach((f) => { A[f] = new Float64Array(harm.length * nz); });
+    const Kh = Array.from({ length: na }, () => new Float64Array(na)), q = new Float64Array(nd);
+    harm.forEach((H, ih) => {
+      const { al, be } = H, a2 = al * al, b2 = be * be, ab = al * be;
+      for (let i = 0; i < na; i++) for (let j = 0; j < na; j++) Kh[i][j] = K00[i][j] + al * Ka[i][j] + be * Kb[i][j] + a2 * Kaa[i][j] + ab * Kab[i][j] + b2 * Kbb[i][j];
+      const x = LA.cholSolve(Kh.map((r) => Array.from(r)), Array.from(fz, (v) => -H.p * v));
+      q.fill(0); act.forEach((i, k) => { q[i] = x[k]; });
+      const sxx = new Float64Array(nz), syy = new Float64Array(nz), sxy = new Float64Array(nz);
+      for (let iz = 0; iz < nz; iz++) {
+        const { F, dF, k } = Z[iz];
+        let U = 0, V = 0, W = 0, Uz = 0, Vz = 0, Wz = 0;
+        for (let t = 0; t < nF; t++) {
+          if (!F[t] && !dF[t]) continue;
+          U += F[t] * q[3 * t]; V += F[t] * q[3 * t + 1]; W += F[t] * q[3 * t + 2];
+          Uz += dF[t] * q[3 * t]; Vz += dF[t] * q[3 * t + 1]; Wz += dF[t] * q[3 * t + 2];
+        }
+        const e = [-al * U, -be * V, Wz, Vz + be * W, Uz + al * W, be * U + al * V], C = plies[k].Ch;
+        const sg = (r) => C[r][0] * e[0] + C[r][1] * e[1] + C[r][2] * e[2] + C[r][3] * e[3] + C[r][4] * e[4] + C[r][5] * e[5];
+        const o2 = ih * nz + iz;
+        A.u[o2] = U; A.v[o2] = V; A.w[o2] = W;
+        sxx[iz] = sg(0); syy[iz] = sg(1); sxy[iz] = sg(5);
+        A.sxx[o2] = sxx[iz]; A.syy[o2] = syy[iz]; A.sxy[o2] = sxy[iz];
+      }
+      // transverse stresses from the 3D equilibrium, integrated from the free bottom face
+      let txz = 0, tyz = 0, tzz = 0;
+      const o0 = ih * nz;
+      A.sxz[o0] = 0; A.syz[o0] = 0; A.szz[o0] = 0;
+      for (let iz = 1; iz < nz; iz++) {
+        const dz = Z[iz].z - Z[iz - 1].z;
+        const gx = (j) => -al * sxx[j] + be * sxy[j], gy = (j) => al * sxy[j] - be * syy[j];
+        const nx = txz + 0.5 * dz * (gx(iz) + gx(iz - 1)), ny = tyz + 0.5 * dz * (gy(iz) + gy(iz - 1));
+        tzz += 0.5 * dz * (al * (nx + txz) + be * (ny + tyz));
+        txz = nx; tyz = ny;
+        A.sxz[o0 + iz] = txz; A.syz[o0 + iz] = tyz; A.szz[o0 + iz] = tzz;
+      }
+    });
+    const tr = (t, k, x) => (t === 's' ? Math.sin(k * x) : Math.cos(k * x));
+    /** field f on the points izs x xs x ys: returns out[iz][ix][iy] */
+    const grid = (f, izs, xs, ys) => {
+      const [tx, ty] = TRIG[f], Af = A[f];
+      // contract n first: B[m-index][iz][iy]
+      const ms = [...new Set(harm.map((H) => H.m))], mi = new Map(ms.map((m, i) => [m, i]));
+      const Bm = ms.map(() => izs.map(() => new Float64Array(ys.length)));
+      const Sy = new Map();
+      harm.forEach((H, ih) => {
+        let S = Sy.get(H.n);
+        if (!S) { S = Float64Array.from(ys, (y) => tr(ty, H.be, y)); Sy.set(H.n, S); }
+        const Bmi = Bm[mi.get(H.m)];
+        izs.forEach((iz, k) => { const v = Af[ih * nz + iz]; if (v) for (let j = 0; j < ys.length; j++) Bmi[k][j] += v * S[j]; });
+      });
+      return izs.map((iz, k) => xs.map((x) => {
+        const out = new Float64Array(ys.length);
+        ms.forEach((m, i) => { const T = tr(tx, m * Math.PI / a, x); const row = Bm[i][k]; for (let j = 0; j < ys.length; j++) out[j] += T * row[j]; });
+        return out;
+      }));
+    };
+    /** profile through the thickness of field f at (x, y) */
+    const profile = (f, x, y) => {
+      const [tx, ty] = TRIG[f], out = new Float64Array(nz);
+      harm.forEach((H, ih) => { const c = tr(tx, H.al, x) * tr(ty, H.be, y); for (let iz = 0; iz < nz; iz++) out[iz] += c * A[f][ih * nz + iz]; });
+      return out;
+    };
+    return { a, b, h, plies, Z, nz, harm, A, grid, profile, ndof: na, layers: o.layers };
+  };
   SC.NAVIER = NAVIER;
+
+  /* ============================================================ SECTION */
+  /* Free-edge problem of Pipes and Pagano: a laminated strip, width b, stretched by a
+     uniform axial strain ex. The cross-section y-z is meshed with Q9 elements; the unknowns
+     U, V, W depend on (y, z) only (generalized plane strain):
+       exx = ex, eyy = V,y, ezz = W,z, gyz = V,z + W,y, gxz = U,z, gxy = U,y.
+     The plies are grouped: plies of one group share the nodes at their interfaces (bonded),
+     different groups are meshed apart (the laminate is cut there). */
+  const SECTION = {};
+  SECTION.solve = function (o) {
+    const { plies, groups, b, ex } = o;
+    const ny = o.ny || 20;
+    const ys = [];
+    for (let k = 0; k <= ny; k++) ys.push(0.5 * b * Math.sin(Math.PI / 2 * (-1 + 2 * k / ny)));   // fine near the edges
+    const [gp, gw] = EXP.gauss(3);
+    const L3 = [-1, 0, 1].map((r) => EXP.lagrange(3, r));
+    const out = groups.map((ids) => {
+      // z element boundaries of the group
+      const zel = [];
+      ids.forEach((pi) => {
+        const p = plies[pi], m = o.nz || 2;
+        for (let k = 0; k < m; k++) zel.push({ z0: p.z0 + (p.z1 - p.z0) * k / m, z1: p.z0 + (p.z1 - p.z0) * (k + 1) / m, ply: pi });
+      });
+      const NZ = 2 * zel.length + 1, NY = 2 * ny + 1, nn = NZ * NY, nd = 3 * nn;
+      const zN = [], yN = [];
+      zel.forEach((e, k) => { zN[2 * k] = e.z0; zN[2 * k + 1] = (e.z0 + e.z1) / 2; zN[2 * k + 2] = e.z1; });
+      for (let k = 0; k < ny; k++) { yN[2 * k] = ys[k]; yN[2 * k + 1] = (ys[k] + ys[k + 1]) / 2; yN[2 * k + 2] = ys[k + 1]; }
+      const node = (iy, iz) => iy * NZ + iz;
+      const K = new Band(nd, 3 * (2 * NZ + 2) + 2), f = new Float64Array(nd);
+      const els = [];
+      // B rows for one node: [exx, eyy, ezz, gyz, gxz, gxy] x [U, V, W]
+      const shape = (r, s, y0, y1, z0, z1) => {
+        const a = EXP.lagrange(3, r), c = EXP.lagrange(3, s), jy = 2 / (y1 - y0), jz = 2 / (z1 - z0);
+        const N = [], Ny = [], Nz = [];
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { N.push(a.N[i] * c.N[j]); Ny.push(a.dN[i] * c.N[j] * jy); Nz.push(a.N[i] * c.dN[j] * jz); }
+        return { N, Ny, Nz };
+      };
+      for (let ky = 0; ky < ny; ky++) zel.forEach((e, kz) => {
+        const y0 = ys[ky], y1 = ys[ky + 1], C = plies[e.ply].C;
+        const dofs = [];
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const nd0 = 3 * node(2 * ky + i, 2 * kz + j); dofs.push(nd0, nd0 + 1, nd0 + 2); }
+        const ke = Array.from({ length: 27 }, () => new Float64Array(27)), fe = new Float64Array(27);
+        const det = (y1 - y0) * (e.z1 - e.z0) / 4;
+        for (let gi = 0; gi < 3; gi++) for (let gj = 0; gj < 3; gj++) {
+          const { Ny, Nz } = shape(gp[gi], gp[gj], y0, y1, e.z0, e.z1), w = gw[gi] * gw[gj] * det;
+          const B = [new Float64Array(27), new Float64Array(27), new Float64Array(27), new Float64Array(27), new Float64Array(27), new Float64Array(27)];
+          for (let a = 0; a < 9; a++) {
+            B[1][3 * a + 1] = Ny[a]; B[2][3 * a + 2] = Nz[a];
+            B[3][3 * a + 1] = Nz[a]; B[3][3 * a + 2] = Ny[a];
+            B[4][3 * a] = Nz[a]; B[5][3 * a] = Ny[a];
+          }
+          const CB = C.map((row) => { const r = new Float64Array(27); for (let q = 0; q < 6; q++) if (row[q]) for (let k = 0; k < 27; k++) r[k] += row[q] * B[q][k]; return r; });
+          for (let i = 0; i < 27; i++) {
+            for (let q = 0; q < 6; q++) {
+              const bqi = B[q][i];
+              if (!bqi) continue;
+              for (let j = 0; j < 27; j++) ke[i][j] += w * bqi * CB[q][j];
+              fe[i] -= w * bqi * C[q][0] * ex;
+            }
+          }
+        }
+        for (let i = 0; i < 27; i++) { f[dofs[i]] += fe[i]; for (let j = 0; j <= i; j++) K.add(dofs[i], dofs[j], ke[i][j]); }
+        els.push({ ky, kz, y0, y1, z0: e.z0, z1: e.z1, ply: e.ply, dofs });
+      });
+      // rigid motions: centre node fixed, top node of the centre line fixed in V
+      const ic = node(ny, (NZ - 1) / 2 | 0), it = node(ny, NZ - 1);
+      [3 * ic, 3 * ic + 1, 3 * ic + 2, 3 * it + 1].forEach((d) => { K.fix(d, 1); f[d] = 0; });
+      K.factor();
+      const q = K.solve(f);
+      // stresses at natural coordinates (r, s) of an element
+      const stress = (el, r, s) => {
+        const { Ny, Nz } = shape(r, s, el.y0, el.y1, el.z0, el.z1);
+        const e = [ex, 0, 0, 0, 0, 0];
+        for (let a = 0; a < 9; a++) {
+          const U = q[el.dofs[3 * a]], V = q[el.dofs[3 * a + 1]], W = q[el.dofs[3 * a + 2]];
+          e[1] += Ny[a] * V; e[2] += Nz[a] * W; e[3] += Nz[a] * V + Ny[a] * W; e[4] += Nz[a] * U; e[5] += Ny[a] * U;
+        }
+        const C = plies[el.ply].C;
+        return C.map((row) => row.reduce((acc, c, k) => acc + c * e[k], 0));
+      };
+      const disp = (iy, iz) => { const d = 3 * node(iy, iz); return [q[d], q[d + 1], q[d + 2]]; };
+      return { ids, zel, NY, NZ, yN, zN, q, els, stress, disp, ny };
+    });
+    return { groups: out, ys };
+  };
+  SC.SECTION = SECTION;
 })(window.SC);

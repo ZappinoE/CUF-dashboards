@@ -535,7 +535,8 @@ window.SC = window.SC || { sections: [] };
       const xtl = s.xticks ? s.xticks.filter((q) => q.v >= x0 && q.v <= x1) : xt.map((v) => ({ v, t: tick(v) }));
       xtl.forEach((q) => { const x = X(q.v); ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, H - padB); ctx.stroke(); ctx.fillText(q.t, x, H - padB + 5); });
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      yt.forEach((v) => { const y = Y(v); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke(); ctx.fillText(tick(v), padL - 6, y); });
+      const ytl = s.yticks ? s.yticks.filter((q) => q.v >= y0 && q.v <= y1) : yt.map((v) => ({ v, t: tick(v) }));
+      ytl.forEach((q) => { const y = Y(q.v); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke(); ctx.fillText(q.t, padL - 6, y); });
       ctx.setLineDash([]);
       // zero lines
       ctx.strokeStyle = 'rgba(200,210,235,0.35)';

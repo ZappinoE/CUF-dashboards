@@ -31,7 +31,7 @@
     kicker: 'Modelli cinematici avanzati · beam',
     lead: 'Nel modello 1D lo spostamento è u(x,y,z) = Fτ(x,z) uτ(y). Le teorie classiche scelgono pochi termini e li legano tra loro; aggiungendo termini di Taylor la sezione può contrarsi, distorcersi e ingobbarsi. Accendi i termini e guarda la trave.',
     mount(body) {
-      const st = { N: 1, coef: null, sel: { a: 2, k: 0 }, color: 'mag', anim: false, preset: 'eb', amp: 1 };
+      const st = { N: 1, coef: null, sel: { a: 2, k: 0 }, color: 'mag', anim: false, preset: 'eb', amp: 1, ys: 1 };
       const reset = (N) => {
         const M = EXP.taylor2(4).length;
         st.coef = [0, 1, 2].map(() => Array.from({ length: M }, () => [0, 0, 0]));
@@ -110,6 +110,16 @@
           v.line([p[0], L, p[1]], [q[0], L, q[1]], 'rgba(139,156,192,0.45)', { dash: [4, 4] });
         });
         v.line([0, -0.3, 0], [0, L + 0.6, 0], 'rgba(250,204,21,0.6)', { dash: [8, 5] });
+        // the section shown on the right, highlighted on the beam
+        const yc = st.ys * L, ns = 10, ring = [];
+        for (let i = 0; i < ns; i++) ring.push([-B / 2 + B * i / ns, -HH / 2]);
+        for (let i = 0; i < ns; i++) ring.push([B / 2, -HH / 2 + HH * i / ns]);
+        for (let i = 0; i < ns; i++) ring.push([B / 2 - B * i / ns, HH / 2]);
+        for (let i = 0; i < ns; i++) ring.push([-B / 2, HH / 2 - HH * i / ns]);
+        const rp = ring.map(([x, z]) => P(x, yc, z));
+        v.poly(rp, [250, 204, 21], { alpha: st.ys < 0.999 ? 0.28 : 0.12, shade: false });
+        rp.forEach((p, i) => v.line(p, rp[(i + 1) % rp.length], '#facc15', { lw: 2.6 }));
+        v.text(P(B / 2 + 0.12, yc, HH / 2 + 0.12), 'sezione y = ' + SC.fmt(yc / L, 2) + ' L', '#facc15', { font: '600 12px Inter, system-ui, sans-serif' });
         v.axes([-B / 2 - 0.5, -0.6, -HH / 2], 0.45);
         // clamp hatch
         v.poly([[-B, -0.02, -HH], [B, -0.02, -HH], [B, -0.02, HH], [-B, -0.02, HH]], [70, 80, 110], { alpha: 0.35, shade: false });
@@ -120,36 +130,74 @@
         if (!v._fitted) v.fit([[-B, 0, -HH], [B, L, HH]], 0.9);
       };
 
-      /* ---------------- section at the tip */
-      const secv = SC.canvas2d('h320', (ctx, W, H) => {
-        const s = st.amp;
-        const k = 0.36 * Math.min(W, H) / Math.max(B, HH);
-        const cx = W / 2, cy = H / 2 + 8;
+      /* ---------------- the cross-section, next to the 3D view */
+      const secv = SC.canvas2d('h460', (ctx, W, H) => {
+        const s = st.amp, yc = st.ys * L;
+        const k = 0.58 * Math.min(W, H - 70) / Math.max(B, HH);
+        const cx = W / 2, cy = (H + 40) / 2;
         const T = (x, z) => [cx + k * x, cy - k * z];
-        const n = 12;
-        // warping colour: u_y on the section
-        let wm = 1e-12;
+        const n = 16;
+        // in-plane displacements (u_x, u_z) deform the section, colour = warping u_y
+        // the rigid translation of the centroid is removed: only the change of shape and the rotation remain
+        const u0 = disp(0, yc, 0, 1);
+        let wm = 1e-12, um = 1e-12;
         const g = [];
-        for (let i = 0; i <= n; i++) { g.push([]); for (let j = 0; j <= n; j++) { const x = -B / 2 + B * i / n, z = -HH / 2 + HH * j / n; const u = disp(x, L, z, 1); g[i].push([x, z, u]); wm = Math.max(wm, Math.abs(u[1])); } }
+        for (let i = 0; i <= n; i++) { g.push([]); for (let j = 0; j <= n; j++) { const x = -B / 2 + B * i / n, z = -HH / 2 + HH * j / n; const v = disp(x, yc, z, 1), u = [v[0] - u0[0], v[1] - u0[1], v[2] - u0[2]]; g[i].push([x, z, u]); wm = Math.max(wm, Math.abs(u[1])); um = Math.max(um, Math.hypot(u[0], u[2])); } }
+        const D = (q) => T(q[0] + s * q[2][0], q[1] + s * q[2][2]);
+        // undeformed section and axes
+        ctx.strokeStyle = 'rgba(139,156,192,0.25)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(cx - k * 0.9, cy); ctx.lineTo(cx + k * 0.9, cy); ctx.moveTo(cx, cy + k * 0.75); ctx.lineTo(cx, cy - k * 0.75); ctx.stroke();
         for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
           const c = [g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]];
           const w = c.reduce((a, q) => a + q[2][1] / 4, 0);
-          ctx.fillStyle = SC.rgb(SC.diverging(w / wm), 0.9);
+          ctx.fillStyle = SC.rgb(SC.diverging(wm > 1e-9 ? w / wm : 0), 0.92);
           ctx.beginPath();
-          c.forEach((q, m) => { const p = T(q[0] + s * q[2][0], q[1] + s * q[2][2]); m ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); });
-          ctx.closePath(); ctx.fill(); ctx.strokeStyle = 'rgba(10,15,30,0.4)'; ctx.lineWidth = 0.6; ctx.stroke();
+          c.forEach((q, m) => { const p = D(q); m ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); });
+          ctx.closePath(); ctx.fill();
         }
-        ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(200,210,235,0.7)'; ctx.lineWidth = 1.2;
+        // deformed grid lines (every 4 cells)
+        ctx.strokeStyle = 'rgba(10,15,30,0.45)'; ctx.lineWidth = 0.8;
+        for (let i = 0; i <= n; i += 4) { ctx.beginPath(); for (let j = 0; j <= n; j++) { const p = D(g[i][j]); j ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); } ctx.stroke(); }
+        for (let j = 0; j <= n; j += 4) { ctx.beginPath(); for (let i = 0; i <= n; i++) { const p = D(g[i][j]); i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); } ctx.stroke(); }
+        // deformed contour, thick
+        const ring = [];
+        for (let i = 0; i <= n; i++) ring.push(g[i][0]);
+        for (let j = 1; j <= n; j++) ring.push(g[n][j]);
+        for (let i = n - 1; i >= 0; i--) ring.push(g[i][n]);
+        for (let j = n - 1; j > 0; j--) ring.push(g[0][j]);
+        ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3; ctx.beginPath();
+        ring.forEach((q, m) => { const p = D(q); m ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }); ctx.closePath(); ctx.stroke();
+        // undeformed contour
+        ctx.setLineDash([6, 5]); ctx.strokeStyle = 'rgba(220,228,245,0.85)'; ctx.lineWidth = 1.4;
         const a = T(-B / 2, HH / 2), b = T(B / 2, -HH / 2);
         ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
         ctx.setLineDash([]);
-        ctx.fillStyle = '#8b9cc0'; ctx.font = '12px Inter';
-        ctx.fillText('Sezione all’estremo y = L (vista dal fondo): piano x-z deformato, colore = ingobbamento uᵧ', 10, 18);
+        // in-plane displacement arrows on a coarse grid
+        if (um * s > 1e-6) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.2;
+          for (let i = 0; i <= n; i += 4) for (let j = 0; j <= n; j += 4) {
+            const q = g[i][j], p0 = T(q[0], q[1]), p1 = D(q);
+            const L2 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+            if (L2 < 4) continue;
+            ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+            const an = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+            ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p1[0] - 7 * Math.cos(an - 0.4), p1[1] - 7 * Math.sin(an - 0.4)); ctx.lineTo(p1[0] - 7 * Math.cos(an + 0.4), p1[1] - 7 * Math.sin(an + 0.4)); ctx.closePath(); ctx.fill();
+          }
+        }
+        ctx.font = '600 13px Inter, system-ui, sans-serif'; ctx.fillStyle = '#facc15'; ctx.textAlign = 'left';
+        ctx.fillText('Sezione a y = ' + SC.fmt(st.ys, 2) + ' L', 12, 20);
+        ctx.font = '12px Inter, system-ui, sans-serif'; ctx.fillStyle = '#8b9cc0';
+        ctx.fillText('forma nel piano x-z (uₓ, u_z) · colore = uᵧ fuori piano', 12, 38);
+        ctx.fillText('traslazione del baricentro sottratta: ' + (Math.hypot(u0[0], u0[2]) * s > 1e-4 ? `(uₓ, u_z) = (${SC.fmt(u0[0] * s, 2)}, ${SC.fmt(u0[2] * s, 2)})` : 'nulla'), 12, 54);
         ctx.fillStyle = '#f87171'; ctx.fillText('x →', W - 40, H - 12);
         ctx.fillStyle = '#638cff'; ctx.fillText('z ↑', 14, H - 12);
         ctx.fillStyle = '#c9d4ee'; ctx.textAlign = 'right';
-        ctx.fillText('max |uᵧ| = ' + SC.fmt(wm * s, 3), W - 10, 36);
+        ctx.fillText('max |uᵧ| = ' + (wm < 1e-9 ? '0' : SC.fmt(wm * s, 3)) + '   max |u nel piano| = ' + (um < 1e-9 ? '0' : SC.fmt(um * s, 3)), W - 10, H - 30);
         ctx.textAlign = 'left';
+        // warping legend
+        const lx = W - 130, ly = 64;
+        for (let i = 0; i <= 30; i++) { ctx.fillStyle = SC.rgb(SC.diverging(-1 + i / 15)); ctx.fillRect(lx + 110 * i / 31, ly, 110 / 31 + 1, 7); }
+        ctx.fillStyle = '#8b9cc0'; ctx.font = '10.5px JetBrains Mono, monospace'; ctx.fillText('−uᵧ', lx, ly - 4); ctx.textAlign = 'right'; ctx.fillText('+uᵧ', lx + 110, ly - 4); ctx.textAlign = 'left';
       });
 
       /* ---------------- term chips */
@@ -222,15 +270,16 @@
         h('h3', { style: { marginTop: '14px' } }, 'Visualizzazione'),
         SC.control('Colore', SC.seg([{ v: 'mag', t: '|u|' }, { v: 'ux', t: 'uₓ' }, { v: 'uy', t: 'uᵧ' }, { v: 'uz', t: 'u_z' }], st.color, (v) => { st.color = v; refresh(); })),
         SC.sliderRow('Amplificazione', 0, 2, 0.02, st.amp, (v) => { st.amp = v; refresh(); }),
+        SC.sliderRow('Posizione della sezione y/L', 0, 1, 0.01, st.ys, (v) => { st.ys = v; refresh(); }),
         SC.checkbox('Anima (oscillazione)', false, (on) => { st.anim = on; if (on) v3.startAnimation(); else v3.stopAnimation(); }));
 
-      body.appendChild(h('div.grid.stage',
-        h('div',
-          h('div.card', h('h3', 'Trave a mensola: campo di spostamento', h('span.slidetag', 'slide 18-21')), v3.wrap),
-          h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Termini dell’espansione Fτ(x, z) — clicca per modificarne l’ampiezza'), chipsBox, formula, stats)),
+      body.appendChild(h('div.grid.tr-top',
+        h('div.card', h('h3', 'Trave a mensola: campo di spostamento', h('span.slidetag', 'slide 18-21')), v3.wrap),
+        h('div.card.sec-hl', h('h3', 'La sezione deformata', h('span.slidetag', 'Fτ(x, z)')), secv)));
+      body.appendChild(h('div.grid.stage', { style: { marginTop: '16px' } },
+        h('div.card', h('h3', 'Termini dell’espansione Fτ(x, z) — clicca per modificarne l’ampiezza'), chipsBox, formula, stats),
         ctrl));
-      body.appendChild(h('div.grid.two', { style: { marginTop: '16px' } },
-        h('div.card', h('h3', 'La sezione deformata'), secv),
+      body.appendChild(h('div', { style: { marginTop: '16px' } },
         h('div.card', h('h3', 'I modelli classici come casi particolari di TE1'),
           h('table.t',
             h('tr', h('th', 'Modello'), h('th', 'Campo di spostamento'), h('th', 'Incognite')),

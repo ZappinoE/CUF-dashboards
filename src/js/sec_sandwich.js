@@ -1,289 +1,289 @@
-/* Dashboard: sandwich plates. Pagano (1970) benchmark of the book (section 15.4.2):
-   simply supported square sandwich plate, bisinusoidal pressure on the top face,
-   faces hf = 0.1 h, honeycomb core. The core density is the parameter: with the
-   Gibson-Ashby scaling of a honeycomb the out-of-plane moduli grow like rho and the
-   in-plane ones like rho^3. A dense core makes the two faces work as the flanges of one
-   section (membrane stresses); a light core lets every face bend on its own. */
+/* Dashboard: sandwich plate under a localized load. Benchmark of Meyer-Piening (J. Sandwich
+   Structures and Materials 6, 2004): simply supported plate 100 x 200 mm, faces of 0.5 mm
+   (bottom) and 0.1 mm (top), soft foam core of 11.4 mm, 1 MPa on 5 x 20 mm at the centre
+   of the top face. The load is a double Fourier series and every harmonic is a CUF Navier
+   solution (SC.NAVIER.patch). The layer-wise LE4 model reproduces the elasticity solution
+   and is the "real" behaviour; ESL TE4, FSDT and CLT are compared with it. */
 'use strict';
 
 (function (SC) {
-  const h = SC.h, MAT = SC.MAT, NAV = SC.NAVIER;
-  const RHO0 = 80;                               // density of the benchmark core [kg/m^3]
-  const RHO_MIN = 8, RHO_MAX = 320;
-  const BOOK = { 2: 21.3, 4: 7.5, 10: 2.2, 20: 1.2, 50: 0.93 };   // 3D, Table 15.1
-  const BOOK_LM4 = { 2: 22.103, 4: 7.5947, 10: 2.2001, 20: 1.2260, 50: 0.93433 };
-  const THEORIES = [
-    { k: 'CLT', t: 'CLT', th: { kind: 'CLT' } },
-    { k: 'FSDT', t: 'FSDT', th: { kind: 'FSDT' } },
-    { k: 'TE2', t: 'ESL TE2', th: { kind: 'TE', N: 2 } },
-    { k: 'TE3', t: 'ESL TE3', th: { kind: 'TE', N: 3 } },
-    { k: 'TE4', t: 'ESL TE4', th: { kind: 'TE', N: 4 } },
-    { k: 'LW1', t: 'LW LE1', th: { kind: 'LW', N: 1 } },
-    { k: 'LW2', t: 'LW LE2', th: { kind: 'LW', N: 2 } },
+  const h = SC.h, NAV = SC.NAVIER;
+  const a = 0.1, b = 0.2;
+  const HF0 = 0.5e-3, HC = 11.4e-3, HF1 = 0.1e-3, H = HF0 + HC + HF1;
+  const LOAD = { p0: 1e6, x0: a / 2, y0: b / 2, c: 0.005, d: 0.02 };
+  // material data of the MUL2 example 17 (units SI)
+  const FACE = { E1: 71e9, E2: 70e9, E3: 69e9, nu12: 0.3, nu13: 0.3, nu23: 0.3, G12: 26e9, G13: 26e9, G23: 26e9 };
+  const CORE = { E1: 3e6, E2: 3e6, E3: 2.8e6, nu12: 0.25, nu13: 0.25, nu23: 0.25, G12: 1e6, G13: 1e6, G23: 1e6 };
+  // elasticity solution of Meyer-Piening at the centre: w [mm], sigma_xx [MPa]
+  const REF = { wUp: -3.78, wLo: -2.14, sUpT: -624, sUpB: 580, sLoT: -138, sLoB: 146 };
+  const MODELS = [
+    { k: 'LW', t: 'LW LE4', d: 'layer-wise: ogni strato ha la sua espansione di Lagrange del 4° ordine', th: { kind: 'LW', N: 4 }, col: '#facc15' },
+    { k: 'TE4', t: 'ESL TE4', d: 'strato equivalente, Taylor del 4° ordine in z', th: { kind: 'TE', N: 4 }, col: '#34d399', dash: [8, 4] },
+    { k: 'FSDT', t: 'FSDT', d: 'Mindlin: normale rigida, w costante nello spessore', th: { kind: 'FSDT' }, col: '#638cff', dash: [4, 3] },
+    { k: 'CLT', t: 'CLT', d: 'Kirchhoff: normale rigida e perpendicolare', th: { kind: 'CLT' }, col: '#f87171', dash: [2, 3] },
   ];
-  const REF = { k: 'REF', t: 'Riferimento LW LE4', th: { kind: 'LW', N: 4, sub: 1 } };
-  const DASH = { CLT: [8, 4], FSDT: [6, 4], TE2: [4, 3], TE3: null, TE4: null, LW1: [6, 3], LW2: [3, 3] };
+  const MK = Object.fromEntries(MODELS.map((m) => [m.k, m]));
+  const HARM = 101;                                 // odd harmonics up to m, n = 101
+  const ES = 3000e6, RHOS = 1200;                   // solid polymer of the foam (Gibson-Ashby estimate)
+  const coreAt = (k) => ({ ...CORE, E1: CORE.E1 * k, E2: CORE.E2 * k, E3: CORE.E3 * k, G12: CORE.G12 * k, G13: CORE.G13 * k, G23: CORE.G23 * k });
+  const FIELDS = { w: { t: 'w', u: 'mm' }, sxx: { t: 'σxx', u: 'MPa' }, syy: { t: 'σyy', u: 'MPa' }, szz: { t: 'σzz', u: 'MPa' }, sxz: { t: 'τxz', u: 'MPa' }, syz: { t: 'τyz', u: 'MPa' } };
+  const fieldScale = (f) => (f === 'w' ? 1e3 : 1e-6);
 
-  /** honeycomb core at density rho (Gibson-Ashby): out-of-plane ~ rho, in-plane ~ rho^3 */
-  const coreAt = (rho) => {
-    const r = rho / RHO0, c = MAT.lib.core;
-    const E1 = c.E1 * r ** 3;
-    return { name: 'core', E1, E2: E1, E3: c.E3 * r, G12: c.G12 * r ** 3, G13: c.G13 * r, G23: c.G23 * r,
-      nu12: c.nu12, nu13: 0.25 * E1 / (c.E3 * r), nu23: 0.25 * E1 / (c.E3 * r) };
-  };
-  const logTicks = () => [5, 10, 20, 50, 100, 200, 500].map((v) => ({ v: Math.log10(v), t: String(v) }));
+  // thickness axis of the profiles: the faces are drawn enlarged (visual heights 1 : 3 : 1)
+  const LZ = [[-H / 2, -H / 2 + HF0], [-H / 2 + HF0, H / 2 - HF1], [H / 2 - HF1, H / 2]];
+  const VB = [0, 1, 4], VH = [1, 3, 1];
+  const zmap = (z, ply) => VB[ply] + (z - LZ[ply][0]) / (LZ[ply][1] - LZ[ply][0]) * VH[ply];
+  const YT = [{ v: 0, t: '−6.0' }, { v: 1, t: '−5.5' }, { v: zmap(0, 1), t: '0' }, { v: 4, t: '5.9' }, { v: 5, t: '6.0' }];
+  const BANDS = [
+    { y0: 0, y1: 1, color: 'rgba(99,140,255,0.14)', label: 'faccia inf. 0.5' },
+    { y0: 1, y1: 4, color: 'rgba(250,204,21,0.05)', label: 'core 11.4' },
+    { y0: 4, y1: 5, color: 'rgba(99,140,255,0.14)', label: 'faccia sup. 0.1' },
+  ];
 
   SC.sections.push({
-    id: 'sandwich', title: 'Piastre sandwich', sub: 'Densità del core e funzionamento delle facce: dal sandwich a due piastre indipendenti',
-    kicker: 'Applicazioni · sandwich · benchmark di Pagano',
-    lead: 'Benchmark del libro (§15.4.2, Pagano 1970): piastra quadrata appoggiata, pressione bisinusoidale sulla faccia superiore, facce hf = 0.1 h e core a nido d’ape. Cambia la densità del core: con un core denso le facce lavorano a membrana come le ali di una trave, con un core leggero ogni faccia flette per conto suo e i modelli ESL non bastano più.',
+    id: 'sandwich', title: 'Piastre sandwich', sub: 'Carico localizzato su core morbido: il benchmark di Meyer-Piening',
+    kicker: 'Limiti dei modelli classici · sandwich · Meyer-Piening (2004)',
+    lead: 'Piastra sandwich appoggiata 100 × 200 mm, facce di alluminio di 0.5 mm (sotto) e 0.1 mm (sopra), core in schiuma di 11.4 mm con E = 3 MPa. Una pressione di 1 MPa su 5 × 20 mm al centro. La soluzione layer-wise LE4 coincide con quella elastica esatta: è ciò che deve succedere. Confrontala con i modelli classici e con l’ESL di ordine elevato.',
     mount(body) {
-      const st = { rho: RHO0, ah: 4, hf: 0.1, sel: new Set(['CLT', 'FSDT', 'TE3', 'LW1']), amp: 1 };
-      const face = MAT.lib.pagano, ET = face.E2;
+      const st = { model: 'LW', field: 'w', amp: 1, kc: 1, cut: true };
+      const RES = {};
+      let job = 0;
 
-      const layers = (rho, ah, hf) => {
-        const hh = 1;
-        return { hh, a: ah * hh, lay: [{ mat: face, t: hf * hh, th: 0 }, { mat: coreAt(rho), t: (1 - 2 * hf) * hh, th: 0, core: true }, { mat: face, t: hf * hh, th: 0 }] };
+      /* ---------------- computation (all models; the LW one costs about 0.3 s) */
+      const status = h('p.small.muted');
+      const keyVals = (R) => {
+        const Z = R.Z, n = R.nz, w = R.profile('w', a / 2, b / 2), s = R.profile('sxx', a / 2, b / 2);
+        const iUb = Z.findIndex((q) => q.ply === 2), iLt = Z.map((q) => q.ply).lastIndexOf(0);
+        return { wUp: w[n - 1] * 1e3, wLo: w[0] * 1e3, sUpT: s[n - 1] / 1e6, sUpB: s[iUb] / 1e6, sLoT: s[iLt] / 1e6, sLoB: s[0] / 1e6 };
       };
-      const run = (T, rho, ah, hf) => {
-        const { hh, a, lay } = layers(rho, ah, hf);
-        const r = NAV.solve({ a, b: a, layers: lay, p0: 1, m: 1, n: 1, theory: T.th });
-        r.wbar = r.wmid * 100 * ET * hh ** 3 / a ** 4;
-        r.a = a; r.hh = hh;
-        return r;
-      };
-      /* local bending of a face from sigma_xx on its outer and inner surfaces. In an ideal
-         sandwich the section stays plane: sigma_in / sigma_out = (h/2 - hf) / (h/2) = b0
-         (0 % local bending). Two faces bending on their own: sigma_in = -sigma_out (100 %). */
-      const faceWork = (r, ply) => {
-        const idx = r.prof.ply.map((p, i) => (p === ply ? i : -1)).filter((i) => i >= 0);
-        const s0 = r.prof.sxx[idx[0]], s1 = r.prof.sxx[idx[idx.length - 1]];
-        const out = ply === 0 ? s0 : s1, inn = ply === 0 ? s1 : s0;
-        const hh = r.h, hf = r.plies[ply].z1 - r.plies[ply].z0, b0 = (hh / 2 - hf) / (hh / 2);
-        const beta = Math.max(0, Math.min(1, (b0 - inn / out) / (b0 + 1)));
-        return { beta, out, inn };
-      };
-
-      /* ---------------- results at the current density */
-      let res = null;
-      const solveNow = () => {
-        const ref = run(REF, st.rho, st.ah, st.hf);
-        const clt = run(THEORIES[0], st.rho, st.ah, st.hf);
-        res = { ref, clt, list: THEORIES.filter((T) => st.sel.has(T.k)).map((T) => ({ T, r: T.k === 'CLT' ? clt : run(T, st.rho, st.ah, st.hf) })),
-          top: faceWork(ref, 2), bot: faceWork(ref, 0) };
-      };
-
-      /* ---------------- sweep over the density */
-      let sweep = null;
-      const sweepNow = () => {
-        const n = 26, rows = [];
-        for (let i = 0; i <= n; i++) {
-          const rho = RHO_MIN * Math.pow(RHO_MAX / RHO_MIN, i / n);
-          const ref = run(REF, rho, st.ah, st.hf);
-          const row = { rho, x: Math.log10(rho), w: ref.wbar, top: faceWork(ref, 2).beta, bot: faceWork(ref, 0).beta, err: {} };
-          const clt = run(THEORIES[0], rho, st.ah, st.hf);
-          row.shear = 1 - clt.wbar / ref.wbar;
-          THEORIES.forEach((T) => { if (st.sel.has(T.k)) row.err[T.k] = 100 * ((T.k === 'CLT' ? clt.wbar : run(T, rho, st.ah, st.hf).wbar) / ref.wbar - 1); });
-          rows.push(row);
-        }
-        sweep = rows;
-      };
-
-      /* ---------------- side view of the deformed plate (section y = b/2) */
-      const side = SC.canvas2d('h320', (ctx, W, H) => {
-        if (!res) return;
-        const r = res.ref, P = r.prof, a = r.a, hh = r.hh;
-        const pad = 46, Lw = W - 2 * pad, Hd = Math.min(0.34 * Lw, H - 160);
-        const sx = Lw / a, sz = Hd / hh;
-        const ox = pad, oy = H / 2 + 18;
-        const umax = Math.max(1e-30, ...P.ux.map(Math.abs)), wmax = Math.max(1e-30, ...P.uz.map(Math.abs));
-        const ku = 0.05 * a * st.amp / umax, kw = 0.16 * hh * 1.6 * st.amp / wmax;
-        const smax = Math.max(1e-30, ...P.sxx.map(Math.abs));
-        const nx = 32;
-        const pt = (x, i) => {
-          const c = Math.cos(Math.PI * x / a), s = Math.sin(Math.PI * x / a);
-          return [ox + sx * (x + ku * P.ux[i] * c), oy - sz * (P.z[i] - kw * P.uz[i] * s)];
-        };
-        // undeformed
-        ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(200,210,235,0.4)'; ctx.lineWidth = 1;
-        ctx.strokeRect(ox, oy - sz * hh / 2, sx * a, sz * hh); ctx.setLineDash([]);
-        // cells coloured by sigma_xx
-        for (let i = 0; i + 1 < P.z.length; i++) {
-          if (P.ply[i] !== P.ply[i + 1]) continue;
-          const core = P.ply[i] === 1;
-          for (let j = 0; j < nx; j++) {
-            const x0 = a * j / nx, x1 = a * (j + 1) / nx, xm = (x0 + x1) / 2;
-            const sv = 0.5 * (P.sxx[i] + P.sxx[i + 1]) * Math.sin(Math.PI * xm / a);
-            const q = [pt(x0, i), pt(x1, i), pt(x1, i + 1), pt(x0, i + 1)];
-            ctx.fillStyle = core ? SC.rgb([52, 211, 153], 0.16 + 0.5 * Math.abs(sv) / smax) : SC.rgb(SC.diverging(sv / smax), 0.95);
-            ctx.beginPath(); q.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill();
+      const compute = () => {
+        const my = ++job;
+        status.textContent = 'calcolo in corso…';
+        const layers = [{ mat: FACE, t: HF0 }, { mat: coreAt(st.kc), t: HC, sub: 2 }, { mat: FACE, t: HF1 }];
+        let i = 0;
+        const step = () => {
+          if (my !== job) return;
+          const M = MODELS[i], t0 = performance.now();
+          const R = NAV.patch({ a, b, layers, theory: M.th, load: LOAD, M: HARM, N: HARM });
+          R.ms = performance.now() - t0;
+          R.key = keyVals(R);
+          RES[M.k] = R;
+          i++;
+          if (i < MODELS.length) setTimeout(step, 0);
+          else {
+            status.textContent = `${RES.LW.harm.length} armoniche (m, n dispari ≤ ${HARM}) · LW: ${RES.LW.ndof} incognite per armonica, ${Math.round(RES.LW.ms)} ms`;
+            refreshAll();
           }
-        }
-        // interfaces and outer faces
-        const zs = [];
-        P.z.forEach((z, i) => { if (i === 0 || i === P.z.length - 1 || P.ply[i] !== P.ply[i - 1]) zs.push(i); });
-        zs.forEach((i) => {
-          ctx.strokeStyle = 'rgba(232,236,244,0.8)'; ctx.lineWidth = 1.2; ctx.beginPath();
-          for (let j = 0; j <= nx; j++) { const p = pt(a * j / nx, i); j ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }
-          ctx.stroke();
-        });
-        // material lines (initially vertical): the zig-zag of the sandwich
-        [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1].forEach((f) => {
-          ctx.strokeStyle = f === 0 || f === 1 ? '#facc15' : 'rgba(250,204,21,0.55)'; ctx.lineWidth = f === 0 || f === 1 ? 2.2 : 1.2;
-          ctx.beginPath(); P.z.forEach((z, i) => { const p = pt(a * f, i); i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }); ctx.stroke();
-        });
-        // supports
-        ctx.fillStyle = '#8b9cc0';
-        [0, a].forEach((x) => { const p = [ox + sx * x, oy + sz * hh / 2]; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(p[0] - 9, p[1] + 14); ctx.lineTo(p[0] + 9, p[1] + 14); ctx.closePath(); ctx.fill(); });
-        // pressure
-        ctx.strokeStyle = '#f87171'; ctx.fillStyle = '#f87171'; ctx.lineWidth = 1.4;
-        for (let j = 1; j < 12; j++) {
-          const x = a * j / 12, L = 26 * Math.sin(Math.PI * x / a), p = [ox + sx * x, oy - sz * hh / 2 - 6];
-          ctx.beginPath(); ctx.moveTo(p[0], p[1] - L); ctx.lineTo(p[0], p[1]); ctx.stroke();
-          ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(p[0] - 3.5, p[1] - 7); ctx.lineTo(p[0] + 3.5, p[1] - 7); ctx.fill();
-        }
-        ctx.fillStyle = '#c9d4ee'; ctx.font = '12px Inter';
-        ctx.fillText('Sezione y = b/2 (spessore non in scala) · facce colorate con σxx: rosso trazione, blu compressione', 10, 18);
-        ctx.fillStyle = '#8b9cc0';
-        ctx.fillText('linee gialle: segmenti inizialmente verticali (zig-zag agli appoggi) · u e w amplificati separatamente', 10, H - 10);
-        // face behaviour labels
-        const lab = (fw, y, name) => {
-          const kind = fw.beta < 0.25 ? 'membrana' : fw.beta < 0.6 ? 'membrana + flessione' : 'flessione locale';
-          ctx.fillStyle = fw.beta < 0.25 ? '#34d399' : fw.beta < 0.6 ? '#facc15' : '#f87171';
-          ctx.font = '600 12px Inter'; ctx.textAlign = 'right';
-          ctx.fillText(`${name}: ${kind} (${Math.round(100 * fw.beta)} % flessione locale)`, W - 12, y);
-          ctx.textAlign = 'left';
         };
-        lab(res.top, 38, 'faccia superiore');
-        lab(res.bot, H - 30, 'faccia inferiore');
-      });
+        setTimeout(step, 0);
+      };
+
+      /* ---------------- 3D: half plate y <= b/2, cut through the load */
+      const NX = 40, NY = 22;
+      const XS = Array.from({ length: NX + 1 }, (_, i) => { const t = -1 + 2 * i / NX; return a / 2 + a / 2 * Math.sign(t) * Math.pow(Math.abs(t), 1.7); });
+      const YS = Array.from({ length: NY + 1 }, (_, j) => b / 2 + b / 2 * Math.pow(j / NY, 1.6));
+      let G3 = null;
+      const DIV = (t) => SC.diverging(2 * t - 1);
+      const legF = SC.legendRamp('w [mm]', '', '0', '', DIV), legC = SC.legendRamp('', '', '0', '', DIV);
+      const prep3d = () => {
+        const R = RES[st.model];
+        if (!R) { G3 = null; return; }
+        const n = R.nz, all = Array.from({ length: n }, (_, i) => i);
+        const gw = R.grid('w', [0, n - 1], XS, YS), cw = R.grid('w', all, XS, [b / 2]);
+        const gf = st.field === 'w' ? gw : R.grid(st.field, [0, n - 1], XS, YS);
+        const cf = st.field === 'w' ? cw : R.grid(st.field, all, XS, [b / 2]);
+        const sc = fieldScale(st.field);
+        // colour scales: one for w, faces and core apart for the stresses
+        let mF = 1e-30, mC = 1e-30;
+        gf.forEach((L) => L.forEach((r) => r.forEach((v) => { mF = Math.max(mF, Math.abs(v)); })));
+        cf.forEach((L, iz) => L.forEach((r) => { const v = Math.abs(r[0]); if (R.Z[iz].ply === 1) mC = Math.max(mC, v); else mF = Math.max(mF, v); }));
+        if (st.field === 'w') { mF = mC = Math.max(mF, mC); }
+        G3 = { R, gw, cw, gf, cf, mF, mC };
+        const u = FIELDS[st.field].u;
+        if (st.field === 'w') legF.set('|w| [mm]', '0', '', SC.fmt(mF * sc, 3));
+        else legF.set(`${FIELDS[st.field].t} facce [${u}]`, SC.fmt(-mF * sc, 3), '0', SC.fmt(mF * sc, 3));
+        legF.querySelector('.bar').style.background = `linear-gradient(90deg, ${Array.from({ length: 11 }, (_, i) => SC.rgb(st.field === 'w' ? SC.jet(i / 10) : SC.diverging(-1 + i / 5)) + ' ' + i * 10 + '%').join(',')})`;
+        legC.style.display = st.field === 'w' ? 'none' : '';
+        legC.set(`${FIELDS[st.field].t} core [${u}]`, SC.fmt(-mC * sc, 3), '0', SC.fmt(mC * sc, 3));
+      };
+      const v3 = new SC.View3D('h520');
+      v3.view(-0.5, 0.45);
+      v3.wrap.appendChild(h('div.sw-legs', legF, legC));
+      v3.build = (v) => {
+        if (!G3) return;
+        const { R, gw, cw, gf, cf, mF, mC } = G3, n = R.nz, A = st.amp;
+        const P = (x, y, z, w) => [x * 1e3, y * 1e3, (z + A * w) * 1e3];
+        const col = st.field === 'w' ? (val, m) => SC.jet(Math.abs(val) / m) : (val, m) => SC.diverging(val / m);
+        const surf = (k, z) => {
+          for (let i = 0; i < NX; i++) for (let j = 0; j < NY; j++) {
+            const c = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+            const val = c.reduce((s, [p, q]) => s + gf[k][p][q] / 4, 0);
+            v.poly(c.map(([p, q]) => P(XS[p], YS[q], z, gw[k][p][q])), col(val, mF), { stroke: 'rgba(10,15,30,0.25)', lw: 0.5 });
+          }
+        };
+        surf(1, H / 2);
+        surf(0, -H / 2);
+        // side faces on the supports (w = 0 there)
+        const side = [60, 72, 100], zt = H / 2 * 1e3, zb = -H / 2 * 1e3;
+        [0, a].forEach((x) => v.poly([[x * 1e3, b / 2 * 1e3, zb], [x * 1e3, b * 1e3, zb], [x * 1e3, b * 1e3, zt], [x * 1e3, b / 2 * 1e3, zt]], side, { alpha: 0.9 }));
+        v.poly([[0, b * 1e3, zb], [a * 1e3, b * 1e3, zb], [a * 1e3, b * 1e3, zt], [0, b * 1e3, zt]], side, { alpha: 0.9 });
+        // cut face y = b/2
+        if (st.cut) {
+          for (let iz = 0; iz + 1 < n; iz++) {
+            if (R.Z[iz + 1].z - R.Z[iz].z < 1e-12) continue;
+            const m = R.Z[iz].ply === 1 && R.Z[iz + 1].ply === 1 ? mC : mF;
+            for (let i = 0; i < NX; i++) {
+              const val = (cf[iz][i][0] + cf[iz][i + 1][0] + cf[iz + 1][i][0] + cf[iz + 1][i + 1][0]) / 4;
+              v.poly([P(XS[i], b / 2, R.Z[iz].z, cw[iz][i][0]), P(XS[i + 1], b / 2, R.Z[iz].z, cw[iz][i + 1][0]),
+                P(XS[i + 1], b / 2, R.Z[iz + 1].z, cw[iz + 1][i + 1][0]), P(XS[i], b / 2, R.Z[iz + 1].z, cw[iz + 1][i][0])], col(val, m), { shade: false });
+            }
+          }
+          // face/core interfaces on the cut
+          [R.Z.findIndex((q) => q.ply === 1), R.Z.findIndex((q) => q.ply === 2)].forEach((iz) => {
+            v.polyline(XS.map((x, i) => P(x, b / 2, R.Z[iz].z, cw[iz][i][0])), 'rgba(232,236,244,0.8)', { lw: 1 });
+          });
+        }
+        // undeformed box
+        const E = [[0, b / 2], [a, b / 2], [a, b], [0, b]];
+        E.forEach((p, k) => {
+          const q = E[(k + 1) % 4];
+          [-H / 2, H / 2].forEach((z) => v.line([p[0] * 1e3, p[1] * 1e3, z * 1e3], [q[0] * 1e3, q[1] * 1e3, z * 1e3], 'rgba(139,156,192,0.45)', { dash: [4, 4] }));
+        });
+        // load: pressure arrows on the patch
+        for (const x of [LOAD.x0 - LOAD.c / 2, LOAD.x0, LOAD.x0 + LOAD.c / 2]) for (const y of [b / 2, b / 2 + LOAD.d / 4, b / 2 + LOAD.d / 2]) {
+          const w = R.profile('w', x, y)[n - 1];
+          const tip = P(x, y, H / 2, w);
+          v.arrow([tip[0], tip[1], tip[2] + 14], tip, '#f87171', { lw: 1.6, head: 3 });
+        }
+        v.text([LOAD.x0 * 1e3, b / 2 * 1e3, H / 2 * 1e3 + 18], 'p = 1 MPa', '#f87171', { font: '600 12px Inter, system-ui, sans-serif' });
+        v.axes([-12, b / 2 * 1e3 - 8, -H / 2 * 1e3], 10);
+        if (!v._fitted) v.fit([[0, b / 2 * 1e3, -10], [a * 1e3, b * 1e3, 16]], 0.62);
+      };
 
       /* ---------------- plots */
-      const pu = new SC.Plot2D('h300'), ps = new SC.Plot2D('h300'), pt = new SC.Plot2D('h300'), pw = new SC.Plot2D('h300');
-      const pBeta = new SC.Plot2D('h300'), pErr = new SC.Plot2D('h300'), pSh = new SC.Plot2D('h300');
-      const bandsOf = (r) => {
-        const hf = st.hf;
-        return [{ y0: -0.5, y1: -0.5 + hf, color: 'rgba(99,140,255,0.16)', label: 'faccia' }, { y0: -0.5 + hf, y1: 0.5 - hf, color: 'rgba(52,211,153,0.08)', label: 'core' }, { y0: 0.5 - hf, y1: 0.5, color: 'rgba(99,140,255,0.16)', label: 'faccia' }];
-      };
-      const profPlots = () => {
-        const ref = res.ref, ah = st.ah, hh = ref.hh;
-        const nU = (u) => u * ET / (hh * ah ** 3), nS = (s) => s / ah ** 2, nT = (s) => s / ah, nW = (w) => w * 100 * ET * hh ** 3 / ref.a ** 4;
-        const ser = (r, f, key, name, color, dash, lw, breaks) => {
-          const pts = [];
-          r.prof.z.forEach((z, i) => {
-            if (breaks && i && r.prof.ply[i] !== r.prof.ply[i - 1]) pts.push(null);
-            pts.push([f(key(r, i)), z / hh]);
-          });
-          return { name, pts, color, dash, lw };
-        };
-        const all = (f, key, breaks, keyEsl) => [
-          ...res.list.map(({ T, r }) => ser(r, f, T.th.kind === 'LW' ? key : (keyEsl || key), T.t, SC.THEORY_COLORS[T.k], DASH[T.k], 1.8, breaks)),
-          ser(ref, f, key, REF.t, '#ffffff', null, 2.6, breaks)];
-        const bands = bandsOf();
-        pu.set({ title: 'ū = uₓ E_T / (p h (a/h)³) in x = 0', xlabel: 'ū', ylabel: 'z / h', bands, ylim: [-0.5, 0.5], legendPos: 'right',
-          series: all(nU, (r, i) => r.prof.ux[i]) });
-        ps.set({ title: 'σ̄xx = σxx / (p (a/h)²) al centro', xlabel: 'σ̄xx', ylabel: 'z / h', bands, ylim: [-0.5, 0.5], legend: false,
-          series: all(nS, (r, i) => r.prof.sxx[i], true) });
-        pt.set({ title: 'σ̄xz = σxz / (p a/h) (ESL: da equilibrio)', xlabel: 'σ̄xz', ylabel: 'z / h', bands, ylim: [-0.5, 0.5], legend: false,
-          series: all(nT, (r, i) => r.prof.sxz[i], true, (r, i) => r.prof.eq.sxz[i]) });
-        pw.set({ title: 'w̄(z): schiacciamento del core', xlabel: 'w̄', ylabel: 'z / h', bands, ylim: [-0.5, 0.5], legend: false,
-          series: all(nW, (r, i) => r.prof.uz[i]) });
-      };
-      const sweepPlots = () => {
-        if (!sweep) return;
-        const xv = Math.log10(st.rho), x0 = Math.log10(RHO_MIN), x1 = Math.log10(RHO_MAX);
-        const vl = [{ x: xv, color: 'rgba(250,204,21,0.8)' }, { x: Math.log10(RHO0), color: 'rgba(255,255,255,0.35)', dash: [2, 4] }];
-        pBeta.set({ title: 'Flessione locale delle facce (0 % = sandwich ideale)', xlabel: 'densità del core ρ [kg/m³] (scala log)', ylabel: '% flessione',
-          xlim: [x0, x1], ylim: [0, 100], xticks: logTicks(), vlines: vl, legendPos: 'right',
-          series: [{ name: 'faccia superiore', pts: sweep.map((r) => [r.x, 100 * r.top]), color: '#f87171', lw: 2.4 },
-            { name: 'faccia inferiore', pts: sweep.map((r) => [r.x, 100 * r.bot]), color: '#638cff', lw: 2.4, dash: [6, 4] }],
-          bands: [{ y0: 0, y1: 25, color: 'rgba(52,211,153,0.08)', label: 'membrana' }, { y0: 60, y1: 100, color: 'rgba(248,113,113,0.08)', label: 'flessione' }] });
-        const ks = THEORIES.filter((T) => st.sel.has(T.k));
-        pErr.set({ title: 'Errore su w̄ rispetto al riferimento LW', xlabel: 'densità del core ρ [kg/m³] (scala log)', ylabel: 'errore %',
-          xlim: [x0, x1], xticks: logTicks(), vlines: vl, legendPos: 'right',
-          series: ks.map((T) => ({ name: T.t, pts: sweep.map((r) => [r.x, r.err[T.k]]), color: SC.THEORY_COLORS[T.k], dash: DASH[T.k], lw: 2 })) });
-        pSh.set({ title: 'Quota di w dovuta al taglio del core', xlabel: 'densità del core ρ [kg/m³] (scala log)', ylabel: '% di w',
-          xlim: [x0, x1], ylim: [0, 100], xticks: logTicks(), vlines: vl, legend: false,
-          series: [{ pts: sweep.map((r) => [r.x, 100 * r.shear]), color: '#34d399', lw: 2.4 }] });
-      };
-
-      /* ---------------- stats and benchmark */
-      const cards = h('div.sumcards'), bench = h('div'), coreBox = h('div');
-      const statsNow = () => {
-        const ref = res.ref;
-        cards.innerHTML = '';
-        const card = (k, v, sub, col) => h('div.sumcard', { style: { borderTopColor: col } }, h('div.t', h('i', { style: { background: col } }), k), h('b', v), h('span.e', sub));
-        cards.appendChild(card('w̄ riferimento', SC.fmt(ref.wbar, 4), 'LW LE4 · a/h = ' + st.ah, '#ffffff'));
-        res.list.forEach(({ T, r }) => {
-          const e = 100 * (r.wbar / ref.wbar - 1);
-          cards.appendChild(card(T.t, SC.fmt(r.wbar, 4), (e >= 0 ? '+' : '') + e.toFixed(1) + ' %', SC.THEORY_COLORS[T.k]));
+      const pW = new SC.Plot2D('h300'), pWz = new SC.Plot2D('h300'), pSx = new SC.Plot2D('h300');
+      const pSz = new SC.Plot2D('h300'), pTxz = new SC.Plot2D('h300'), pLoc = new SC.Plot2D('h300');
+      const ser = (M, pts, o = {}) => ({ name: o.name === undefined ? M.t : o.name, pts, color: M.col, lw: M.k === 'LW' ? 2.6 : 1.8, dash: o.dash || M.dash, ...o.extra });
+      const prof = (R, f, x, y) => { const p = R.profile(f, x, y), sc = fieldScale(f); return Array.from(p, (v, i) => [v * sc, zmap(R.Z[i].z, R.Z[i].ply)]); };
+      const refOn = () => Math.abs(st.kc - 1) < 1e-9;
+      const refPts = (pts) => (refOn() ? [{ name: 'Meyer-Piening', pts, color: '#e8ecf4', line: false, marker: 'o', msize: 4.5, hollow: true }] : []);
+      const plots = () => {
+        if (!RES.LW) return;
+        const XL = Array.from({ length: 241 }, (_, i) => a * i / 240);
+        // deflection along x, upper and lower face
+        const sW = [];
+        MODELS.forEach((M) => {
+          const R = RES[M.k], g = R.grid('w', [0, R.nz - 1], XL, [b / 2]);
+          sW.push(ser(M, XL.map((x, i) => [x * 1e3, g[1][i][0] * 1e3]), { name: M.t + (M.k === 'LW' || M.k === 'TE4' ? ' · sup.' : '') }));
+          if (M.k === 'LW' || M.k === 'TE4') sW.push(ser(M, XL.map((x, i) => [x * 1e3, g[0][i][0] * 1e3]), { name: M.t + ' · inf.', dash: [2, 2], extra: { lw: M.k === 'LW' ? 2 : 1.5 } }));
         });
-        const c = coreAt(st.rho);
-        coreBox.innerHTML = '';
-        coreBox.appendChild(h('table.t',
-          h('tr', h('th', 'Core'), h('th', 'valore'), h('th', 'rapporto faccia/core')),
-          h('tr', h('td', 'G_xz = G_yz'), h('td.mono', SC.fmt(c.G13 / 1e9, 4)), h('td.mono', SC.fmt(face.G12 / c.G13, 3))),
-          h('tr', h('td', 'E_z'), h('td.mono', SC.fmt(c.E3 / 1e9, 4)), h('td.mono', SC.fmt(face.E2 / c.E3, 3))),
-          h('tr', h('td', 'E_x = E_y'), h('td.mono', SC.fmtE(c.E1 / 1e9, 2)), h('td.mono', SC.fmtE(face.E1 / c.E1, 2)))),
-          h('p.small.muted', 'Moduli nella scala del benchmark (E_T faccia = 1). Gibson-Ashby per il nido d’ape: E_z, G_xz ∝ ρ; E_x, G_xy ∝ ρ³.'));
-        bench.innerHTML = '';
-        const isB = Math.abs(st.rho - RHO0) < 0.5 && Math.abs(st.hf - 0.1) < 1e-9;
-        if (isB) {
-          bench.appendChild(h('div.note.ok', { html: `<b>Benchmark del libro</b> (Tab. 15.1, a/h = ${st.ah}): 3D Pagano w̄ = ${BOOK[st.ah]}, LM4 del libro ${BOOK_LM4[st.ah]}, questa pagina ${SC.fmt(ref.wbar, 5)}.` }));
-        } else {
-          bench.appendChild(h('div.note', { html: 'Fuori dal benchmark: riporta la densità a 80 kg/m³ e hf = 0.1 h per confrontarti con la Tabella 15.1 del libro.' }));
-        }
+        pW.set({ title: 'Freccia w lungo x (y = b/2) [mm]', xlabel: 'x [mm]', ylabel: 'w [mm]', series: sW.concat(refPts([[50, REF.wUp], [50, REF.wLo]])), legendPos: 'right',
+          vlines: [{ x: 47.5, color: 'rgba(248,113,113,0.5)' }, { x: 52.5, color: 'rgba(248,113,113,0.5)' }] });
+        const zspec = (title, xlabel) => ({ title, xlabel, ylabel: 'z [mm] (facce ingrandite)', yticks: YT, bands: BANDS, xzero: false, legendPos: 'right', padL: 62 });
+        // through-thickness profiles at the centre
+        pWz.set({ ...zspec('w(z) al centro: il core si schiaccia', 'w [mm]'),
+          series: MODELS.map((M) => ser(M, prof(RES[M.k], 'w', a / 2, b / 2))).concat(refPts([[REF.wLo, 0], [REF.wLo, 1], [REF.wUp, 4], [REF.wUp, 5]])) });
+        pSx.set({ ...zspec('σxx(z) al centro [MPa]', 'σxx [MPa]'),
+          series: MODELS.map((M) => ser(M, prof(RES[M.k], 'sxx', a / 2, b / 2))).concat(refPts([[REF.sLoB, 0], [REF.sLoT, 1], [REF.sUpB, 4], [REF.sUpT, 5]])) });
+        pSz.set({ ...zspec('σzz(z) al centro (equilibrio 3D) [MPa]', 'σzz [MPa]'), series: MODELS.map((M) => ser(M, prof(RES[M.k], 'szz', a / 2, b / 2))) });
+        pTxz.set({ ...zspec('τxz(z) al bordo del carico, x = 47.5 mm [MPa]', 'τxz [MPa]'), series: MODELS.map((M) => ser(M, prof(RES[M.k], 'sxz', LOAD.x0 - LOAD.c / 2, b / 2))) });
+        // local bending of the upper face: sigma_xx on its two surfaces along x
+        const XLn = XL.filter((x) => x >= 0.025 - 1e-9 && x <= 0.075 + 1e-9);
+        const sL = [];
+        ['LW', 'TE4', 'CLT'].forEach((k) => {
+          const M = MK[k], R = RES[k], iUb = R.Z.findIndex((q) => q.ply === 2);
+          const g = R.grid('sxx', [iUb, R.nz - 1], XLn, [b / 2]);
+          sL.push(ser(M, XLn.map((x, i) => [x * 1e3, g[1][i][0] / 1e6]), { name: M.t + ' · sopra' }));
+          sL.push(ser(M, XLn.map((x, i) => [x * 1e3, g[0][i][0] / 1e6]), { name: M.t + ' · sotto', dash: [2, 2] }));
+        });
+        pLoc.set({ title: 'σxx nella faccia superiore, sopra e sotto [MPa]', xlabel: 'x [mm]', ylabel: 'MPa', series: sL, legendPos: 'right', xzero: false,
+          vlines: [{ x: 47.5, color: 'rgba(248,113,113,0.5)' }, { x: 52.5, color: 'rgba(248,113,113,0.5)' }] });
       };
 
-      /* ---------------- update with debounce */
-      let timer = null;
-      const update = (withSweep) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          solveNow();
-          if (withSweep || !sweep) sweepNow();
-          profPlots(); sweepPlots(); side.redraw(); statsNow();
-        }, 40);
+      /* ---------------- comparison table and summary cards */
+      const tabBox = h('div'), cards = h('div.sumcards');
+      const P4 = (v) => String(+v.toPrecision(4));
+      const table = () => {
+        if (!RES.LW) return;
+        const cols = [['wUp', 'w faccia sup.', 'mm'], ['wLo', 'w faccia inf.', 'mm'], ['sUpT', 'σxx sup. sopra', 'MPa'], ['sUpB', 'σxx sup. sotto', 'MPa'], ['sLoT', 'σxx inf. sopra', 'MPa'], ['sLoB', 'σxx inf. sotto', 'MPa']];
+        const ref = refOn() ? REF : RES.LW.key, refName = refOn() ? 'Meyer-Piening (elasticità)' : 'LW LE4 (riferimento)';
+        const tb = h('table.t');
+        tb.appendChild(h('tr', h('th', 'Modello'), ...cols.map((c) => h('th', c[1] + ' [' + c[2] + ']'))));
+        tb.appendChild(h('tr', h('td', h('b', refName)), ...cols.map((c) => h('td.mono', P4(ref[c[0]])))));
+        MODELS.forEach((M) => {
+          if (!refOn() && M.k === 'LW') return;
+          const K = RES[M.k].key;
+          tb.appendChild(h('tr', h('td', h('span.sw', { style: { background: M.col } }), ' ' + M.t),
+            ...cols.map((c) => {
+              const e = (K[c[0]] / ref[c[0]] - 1) * 100;
+              const cl = Math.abs(e) < 2 ? '#34d399' : Math.abs(e) < 15 ? '#facc15' : '#f87171';
+              return h('td.mono', P4(K[c[0]]), h('span', { style: { color: cl, marginLeft: '6px', fontSize: '11px' } }, (e >= 0 ? '+' : '') + (Math.abs(e) < 1000 ? e.toFixed(1) : e.toExponential(1)) + '%'));
+            })));
+        });
+        tabBox.innerHTML = ''; tabBox.appendChild(tb);
+        const K = RES.LW.key, Kc = RES.FSDT.key;
+        cards.innerHTML = '';
+        const card = (k, v, sub, c) => h('div.sumcard', { style: { borderTopColor: c } }, h('div.t', h('i', { style: { background: c } }), k), h('b', v), h('span.e', sub));
+        cards.appendChild(card('Schiacciamento del core', SC.fmt(K.wLo - K.wUp, 3) + ' mm', `w inf. − w sup. (LW): ${SC.fmt((K.wUp - K.wLo) / K.wUp * 100, 3)}% della freccia`, '#facc15'));
+        cards.appendChild(card('Flessione locale', SC.fmt(K.sUpT, 3) + ' / ' + SC.fmt(K.sUpB, 3), 'σxx sopra / sotto la faccia sup. [MPa]', '#f87171'));
+        cards.appendChild(card('Freccia FSDT / LW', SC.fmt(Kc.wUp / K.wUp, 3), `FSDT ${SC.fmt(Kc.wUp, 3)} mm, LW ${SC.fmt(K.wUp, 3)} mm`, '#638cff'));
+        cards.appendChild(card('E faccia / E core', String(Math.round(FACE.E1 / (CORE.E1 * st.kc))), `core: E = ${SC.fmt(CORE.E1 * st.kc / 1e6, 3)} MPa`, '#34d399'));
       };
+
+      /* ---------------- explanation */
+      const noteBox = h('div');
+      const notes = () => {
+        noteBox.innerHTML = '';
+        if (!RES.LW) return;
+        const K = RES.LW.key, soft = Math.abs(K.wUp - K.wLo) / Math.abs(K.wUp) > 0.25;
+        noteBox.appendChild(h('div.note' + (soft ? '.warn' : '.ok'), { html: soft
+          ? '<b>Core morbido</b>: la faccia superiore, sottile, si appoggia sul core come una piastra su un letto di molle. Il carico la <b>flette localmente</b> (σxx sopra e sotto di segno opposto) e il core si <b>schiaccia</b>: la faccia inferiore si abbassa molto meno di quella superiore. Un modello con w costante nello spessore (CLT, FSDT) non può vederlo; anche l’ESL TE4, con un solo polinomio per tutto lo spessore, non segue il salto di rigidezza tra faccia e core.'
+          : `<b>Core più rigido</b>: lo schiacciamento scende al ${SC.fmt(Math.abs(K.wUp - K.wLo) / Math.abs(K.wUp) * 100, 3)}% della freccia e le due facce lavorano sempre più a membrana, come le ali di una trave (σxx di segno opposto nelle due facce). L’ESL TE4 torna vicino alla soluzione LW; CLT e FSDT restano lontani perché il carico è concentrato e la faccia superiore, sottilissima, flette ancora localmente.` }));
+      };
+
+      const refreshAll = () => { prep3d(); v3.request(); plots(); table(); notes(); };
 
       /* ---------------- controls */
-      const rhoRow = SC.sliderRow('Densità del core ρ [kg/m³]', Math.log10(RHO_MIN), Math.log10(RHO_MAX), 0.005, Math.log10(st.rho), (v) => { st.rho = Math.pow(10, v); update(false); }, (v) => SC.fmt(Math.pow(10, v), 3));
+      const modelNote = h('p.small.muted', MK.LW.d);
+      const rhoOf = (k) => RHOS * Math.sqrt(CORE.E1 * k / ES);
+      let tK = null;
+      const kSlider = SC.sliderRow('Rigidezza del core', -1, 3, 0.05, 0, (v) => { st.kc = Math.pow(10, v); clearTimeout(tK); tK = setTimeout(compute, 180); },
+        (v) => `E = ${SC.fmt(3 * Math.pow(10, v), 3)} MPa · ρ ≈ ${Math.round(rhoOf(Math.pow(10, v)))} kg/m³`);
       const ctrl = h('div.card',
-        h('h3', 'Sandwich'),
-        rhoRow,
-        h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } },
-          ...[[16, 'leggero'], [80, 'benchmark'], [320, 'denso']].map(([r, t]) => h('button.btn.sm', { onclick: () => { st.rho = r; rhoRow.set(Math.log10(r)); update(false); } }, `${t} (${r})`))),
-        SC.control('Snellezza a/h', SC.seg([2, 4, 10, 20, 50].map((v) => ({ v, t: String(v) })), st.ah, (v) => { st.ah = v; update(true); })),
-        SC.sliderRow('Spessore delle facce hf/h', 0.04, 0.25, 0.01, st.hf, (v) => { st.hf = v; update(true); }, (v) => SC.fmt(v, 2)),
-        coreBox,
-        h('h3', { style: { marginTop: '12px' } }, 'Teorie a confronto'),
-        SC.multi(THEORIES.map((T) => ({ v: T.k, t: T.t, color: SC.THEORY_COLORS[T.k] })), st.sel, () => update(true)),
-        h('p.small.muted', 'Riferimento: layer-wise LE4 in ogni strato, che riproduce la soluzione 3D (Tab. 15.1: LM4).'),
-        h('h3', { style: { marginTop: '12px' } }, 'Visualizzazione'),
-        SC.sliderRow('Amplificazione', 0.2, 2, 0.05, st.amp, (v) => { st.amp = v; side.redraw(); }),
-        bench);
+        h('h3', 'Modello nella vista 3D'),
+        SC.seg(MODELS.map((M) => ({ v: M.k, t: M.t })), st.model, (v) => { st.model = v; modelNote.textContent = MK[v].d; prep3d(); v3.request(); }),
+        modelNote,
+        h('h3', { style: { marginTop: '12px' } }, 'Grandezza'),
+        SC.seg(Object.keys(FIELDS).map((k) => ({ v: k, t: FIELDS[k].t })), st.field, (v) => { st.field = v; prep3d(); v3.request(); }),
+        SC.sliderRow('Amplificazione degli spostamenti', 0, 4, 0.05, st.amp, (v) => { st.amp = v; v3.request(); }, (v) => (v === 1 ? '1 (scala reale)' : '× ' + SC.fmt(v, 3))),
+        SC.checkbox('Taglio a y = b/2, sotto il carico', true, (on) => { st.cut = on; v3.request(); }),
+        h('h3', { style: { marginTop: '14px' } }, 'Core'),
+        kSlider,
+        h('p.small.muted', 'Tutti i moduli del core sono scalati insieme. La densità è una stima per una schiuma polimerica (Gibson-Ashby, E ∝ ρ²). Il riferimento di Meyer-Piening vale per E = 3 MPa.'),
+        h('div.row', h('button.btn.sm', { onclick: () => { st.kc = 1; kSlider.set(0); compute(); } }, 'Torna al benchmark')),
+        h('h3', { style: { marginTop: '14px' } }, 'Dati del benchmark'),
+        h('table.t',
+          h('tr', h('td', 'Piastra'), h('td.mono', '100 × 200 mm, appoggiata')),
+          h('tr', h('td', 'Facce'), h('td.mono', '0.5 / 0.1 mm, E = 70 GPa')),
+          h('tr', h('td', 'Core'), h('td.mono', '11.4 mm, E = 3 MPa')),
+          h('tr', h('td', 'Carico'), h('td.mono', '1 MPa su 5 × 20 mm'))),
+        status);
 
       body.appendChild(h('div.grid.stage',
         h('div',
-          h('div.card', h('h3', 'La piastra sandwich deformata', h('span.slidetag', 'slide 12 · libro §15.4.2')), side),
-          h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Risultati alla densità scelta'), cards)),
+          h('div.card', h('h3', 'Metà piastra tagliata sotto il carico', h('span.slidetag', 'Navier · serie doppia di Fourier')), v3.wrap),
+          h('div.card', { style: { marginTop: '12px' } }, h('h3', 'Cosa deve succedere'), cards, noteBox)),
         ctrl));
-      body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Al variare della densità del core'),
-        h('div.plots.p3', pBeta.wrap, pErr.wrap, pSh.wrap)));
-      body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Profili nello spessore'),
-        h('div.plots', { style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } }, pu.wrap, ps.wrap, pt.wrap, pw.wrap)));
-      body.appendChild(h('div.grid.two', { style: { marginTop: '16px' } },
-        h('div.card', h('h3', 'Come lavorano le facce'),
-          h('ul.small',
-            h('li', { html: '<b>Core denso</b>: il core trasmette il taglio senza deformarsi; le facce sono le «ali» di un’unica sezione e lavorano a <b>membrana</b> (una in compressione, l’altra in trazione, σxx quasi costante nello spessore della faccia).' }),
-            h('li', { html: '<b>Core leggero</b>: il core si deforma a taglio e le sezioni non restano piane: lo spostamento nel piano diventa uno <b>zig-zag</b>. Ogni faccia aggiunge una propria <b>flessione locale</b> (σxx cambia segno dentro la faccia) e al limite le due facce lavorano come due piastre indipendenti.' }),
-            h('li', { html: 'La quota di flessione delle facce e quella di w dovuta al taglio del core crescono insieme: è il passaggio da «sandwich» a «due piastre collegate da un materasso».' }))),
-        h('div.card', h('h3', 'Cosa vuol dire per i modelli'),
-          h('ul.small',
-            h('li', { html: '<b>CLT</b> ignora il taglio: con un core leggero sottostima w di un ordine di grandezza.' }),
-            h('li', { html: '<b>FSDT e ESL TE</b>: un solo campo per tutto lo spessore non può avere la cuspide dello zig-zag all’interfaccia faccia-core; aumentare N aiuta poco quando il contrasto di rigidezza è forte.' }),
-            h('li', { html: 'I modelli <b>layer-wise</b> della CUF (lezione 2) danno a ogni strato la propria espansione: anche LE1 cattura lo zig-zag. Con a/h grande tutte le teorie convergono (Tab. 15.1: «merge in the thin-sandwich response»).' })))));
-      update(true);
+      body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Confronto al centro della piastra'), tabBox,
+        h('p.small.muted', 'Le tensioni trasversali dei grafici (σzz, τxz) sono ricostruite integrando le equazioni di equilibrio 3D nello spessore, a partire dalla faccia inferiore scarica.')));
+      body.appendChild(h('div.plots', { style: { marginTop: '12px', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))' } }, pW.wrap, pLoc.wrap, pWz.wrap, pSx.wrap, pSz.wrap, pTxz.wrap));
+      body.appendChild(h('div.card', { style: { marginTop: '16px' } }, h('h3', 'Perché i modelli classici sbagliano'),
+        h('div.note', { html: '<b>CLT e FSDT</b> danno a tutto lo spessore la stessa freccia: il core non può schiacciarsi. In più la rigidezza a taglio di un ESL è la somma ∫G dz, dominata dalle facce di alluminio, mentre nel sandwich il taglio passa quasi tutto nel core morbido: la piastra risulta decine di volte troppo rigida.' }),
+        h('div.note', { html: '<b>ESL TE4</b> lascia variare w nello spessore e coglie una parte dello schiacciamento, ma un solo polinomio non può cambiare pendenza di colpo all’interfaccia faccia-core (zig-zag) né descrivere la flessione locale della faccia sottile.' }),
+        h('div.note.ok', { html: '<b>Layer-Wise</b>: ogni strato ha i suoi termini Fτ(z), con continuità degli spostamenti alle interfacce. Con LE4 la soluzione coincide con quella elastica di Meyer-Piening e con il risultato di MUL2 (esempio 17).' })));
+
+      compute();
+      return () => { job++; };
     },
   });
 })(window.SC);

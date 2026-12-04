@@ -5,7 +5,7 @@
   const h = SC.h;
   const COLORS = ['#f59e42', '#34d399', '#638cff', '#a78bfa'];
   const MODS = [
-    { k: 'Modulo 1', t: 'Limiti dei modelli FEM classici', d: 'Le teorie classiche (Eulero-Bernoulli, Timoshenko, Kirchhoff, Mindlin) impongono una cinematica: nei compositi l’ortotropia e il mismatch tra le lamine generano stati tensionali che quella cinematica non può descrivere. Raffinare la mesh non basta.' },
+    { k: 'Modulo 1', t: 'Limiti dei modelli FEM classici', d: 'Le teorie classiche (Eulero-Bernoulli, Timoshenko, Kirchhoff, Mindlin) impongono una cinematica: nei compositi l’ortotropia e il mismatch tra le lamine generano stati tensionali che quella cinematica non può descrivere; nei sandwich il core morbido si schiaccia sotto un carico localizzato. Raffinare la mesh non basta.' },
     { k: 'Modulo 2', t: 'Modelli cinematici avanzati', d: 'Si arricchisce il campo di spostamento sulla sezione (trave) o nello spessore (piastra) con espansioni di Taylor di ordine N: ogni termine aggiunge una deformazione della sezione.' },
     { k: 'Modulo 3', t: 'Carrera Unified Formulation', d: 'u = Fτ Nᵢ uτᵢ: la teoria strutturale (Fτ) e la discretizzazione FEM (Nᵢ) sono indipendenti. Un solo nucleo fondamentale 3×3 genera la matrice di rigidezza di qualsiasi modello.' },
     { k: 'Applicazioni', t: 'Risultati', d: 'Trave in parete sottile (analisi statica e dinamica) e piastra laminata: i modelli raffinati colgono quello che i classici perdono, con un costo controllato.' },
