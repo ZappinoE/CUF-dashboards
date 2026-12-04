@@ -6,6 +6,8 @@ Dashboard interattive di supporto al corso sulla **Carrera Unified Formulation (
 Tutto è in un unico file **`index.html`**, autonomo e senza dipendenze esterne: si apre con un doppio clic
 nel browser, anche offline, o si proietta in aula.
 
+**Online:** https://zappinoe.github.io/CUF-dashboards/
+
 ## Le dashboard
 
 | # | Dashboard | Cosa mostra |
